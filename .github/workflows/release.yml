@@ -33,6 +33,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
 
       - name: Accept Android SDK licenses & install SDK 36.1
         run: |
@@ -66,7 +68,7 @@ jobs:
       - name: Prepare debug keystore
         run: |
           if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
+            (tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore) || rm -f debug.keystore
           fi
           if [ ! -s debug.keystore ]; then
             rm -f debug.keystore
