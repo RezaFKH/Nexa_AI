@@ -1,4 +1,4 @@
-name: Build & Publish Android Release
+name: Build & Publish Android Pre-release
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag (e.g. v1.0.2)'
+        description: 'Pre-release tag (e.g. v1.0.2-pre-release)'
         required: false
         default: ''
 
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Build APK & Create GitHub Release
+    name: Build APK & Create GitHub Pre-release
     runs-on: ubuntu-latest
 
     steps:
@@ -97,10 +97,10 @@ jobs:
             if [ -z "$TAG" ]; then
               git fetch --tags --quiet || true
               PATCH="${{ github.run_number }}"
-              TAG="v1.0.${PATCH}"
+              TAG="v1.0.${PATCH}-pre-release"
               while git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; do
                 PATCH=$((PATCH + 1))
-                TAG="v1.0.${PATCH}"
+                TAG="v1.0.${PATCH}-pre-release"
               done
             fi
           else
@@ -126,11 +126,12 @@ jobs:
             echo "build_mode=debug-signed" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Create GitHub Release
+      - name: Create GitHub Pre-release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.build_apk.outputs.tag_name }}
           target_commitish: ${{ github.sha }}
-          name: AetherChat ${{ steps.build_apk.outputs.tag_name }}
+          name: AetherChat ${{ steps.build_apk.outputs.tag_name }} (Pre-release)
+          prerelease: true
           generate_release_notes: true
           files: release-artifacts/*
