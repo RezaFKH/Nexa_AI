@@ -1,0 +1,31 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: aether
+      POSTGRES_PASSWORD: aether_secret
+      POSTGRES_DB: aetherchat
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aether -d aetherchat"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: 3000
+      DATABASE_URL: postgres://aether:aether_secret@postgres:5432/aetherchat
+      ENCRYPTION_SECRET: change-this-32-char-encryption-secret
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:

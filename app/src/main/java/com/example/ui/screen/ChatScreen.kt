@@ -1,0 +1,734 @@
+package com.example.ui.screen
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material3.Button
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.PermanentNavigationDrawer
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.data.model.LlmSkill
+import com.example.data.model.MessageRole
+import com.example.ui.components.ChatComposer
+import com.example.ui.components.ChatDrawerContent
+import com.example.ui.components.MessageBubble
+import com.example.ui.components.ModelSwitcherSheet
+import com.example.ui.theme.EmeraldLive
+import com.example.ui.viewmodel.ChatToast
+import com.example.ui.viewmodel.ChatUiState
+import com.example.ui.viewmodel.ChatViewModel
+import kotlinx.coroutines.launch
+
+@Composable
+fun ChatScreen(
+    viewModel: ChatViewModel,
+    onOpenProviders: () -> Unit,
+    onOpenSkills: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val snackbarHostState = remember { SnackbarHostState() }
+    var showModelSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.toastEvents.collect { toast ->
+            val msg = when (toast) {
+                is ChatToast.Resource -> context.getString(toast.resId)
+                is ChatToast.Text -> toast.message
+            }
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val mediaPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5)
+    ) { uris ->
+        viewModel.addAttachments(context, uris)
+    }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        viewModel.addAttachments(context, uris)
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isExpanded = maxWidth >= 840.dp
+
+        val drawerContent: @Composable () -> Unit = {
+            ChatDrawerContent(
+                conversations = state.filteredConversations,
+                activeConversationId = state.activeConversationId,
+                searchQuery = state.searchQuery,
+                providerCount = state.providersWithModels.size,
+                skillsCount = state.skills.size,
+                backendEnabled = state.backendEnabled,
+                onSearchChange = viewModel::onSearchQueryChange,
+                onNewChat = {
+                    viewModel.startNewChat()
+                    if (!isExpanded) scope.launch { drawerState.close() }
+                },
+                onSelectConversation = { id ->
+                    viewModel.selectConversation(id)
+                    if (!isExpanded) scope.launch { drawerState.close() }
+                },
+                onRenameConversation = viewModel::renameConversation,
+                onTogglePin = viewModel::togglePinConversation,
+                onDeleteConversation = viewModel::deleteConversation,
+                onOpenProviders = {
+                    if (!isExpanded) scope.launch { drawerState.close() }
+                    onOpenProviders()
+                },
+                onOpenSkills = {
+                    if (!isExpanded) scope.launch { drawerState.close() }
+                    onOpenSkills()
+                },
+                onOpenSettings = {
+                    if (!isExpanded) scope.launch { drawerState.close() }
+                    onOpenSettings()
+                }
+            )
+        }
+
+        val mainContent: @Composable () -> Unit = {
+            ChatWorkspace(
+                state = state,
+                isExpanded = isExpanded,
+                snackbarHostState = snackbarHostState,
+                onOpenDrawer = { scope.launch { drawerState.open() } },
+                onOpenModelSheet = { showModelSheet = true },
+                onNewChat = viewModel::startNewChat,
+                onComposerTextChange = viewModel::onComposerTextChange,
+                onSelectSlashSkill = viewModel::selectSlashSkill,
+                onClearActiveSkill = viewModel::clearActiveSkill,
+                onOpenSkills = onOpenSkills,
+                onPickMedia = {
+                    mediaPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onPickFile = {
+                    filePickerLauncher.launch(
+                        arrayOf(
+                            "application/pdf",
+                            "text/*",
+                            "application/json",
+                            "application/xml",
+                            "*/*"
+                        )
+                    )
+                },
+                onRemoveAttachment = viewModel::removeAttachment,
+                onToggleThinkMode = viewModel::toggleThinkMode,
+                onToggleSearchGrounding = viewModel::toggleSearchGrounding,
+                onSend = { viewModel.sendMessage() },
+                onStop = viewModel::stopGeneration,
+                onRegenerate = viewModel::regenerateLastResponse,
+                onQuickPrompt = { prompt -> viewModel.sendMessage(prompt) },
+                onOpenProviders = onOpenProviders
+            )
+        }
+
+        if (isExpanded) {
+            PermanentNavigationDrawer(drawerContent = drawerContent) {
+                mainContent()
+            }
+        } else {
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                drawerContent = drawerContent
+            ) {
+                mainContent()
+            }
+        }
+    }
+
+    if (showModelSheet) {
+        ModelSwitcherSheet(
+            providersWithModels = state.providersWithModels,
+            selectedProviderId = state.selectedProvider?.id,
+            selectedModelId = state.selectedModel?.modelId,
+            onSelectModel = viewModel::selectProviderAndModel,
+            onManageProviders = onOpenProviders,
+            onDismiss = { showModelSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun ChatWorkspace(
+    state: ChatUiState,
+    isExpanded: Boolean,
+    snackbarHostState: SnackbarHostState,
+    onOpenDrawer: () -> Unit,
+    onOpenModelSheet: () -> Unit,
+    onNewChat: () -> Unit,
+    onComposerTextChange: (String) -> Unit,
+    onSelectSlashSkill: (LlmSkill) -> Unit,
+    onClearActiveSkill: () -> Unit,
+    onOpenSkills: () -> Unit,
+    onPickMedia: () -> Unit,
+    onPickFile: () -> Unit,
+    onRemoveAttachment: (String) -> Unit,
+    onToggleThinkMode: () -> Unit,
+    onToggleSearchGrounding: () -> Unit,
+    onSend: () -> Unit,
+    onStop: () -> Unit,
+    onRegenerate: () -> Unit,
+    onQuickPrompt: (String) -> Unit,
+    onOpenProviders: () -> Unit
+) {
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(state.messages.size, state.messages.lastOrNull()?.content?.length) {
+        if (state.messages.isNotEmpty()) {
+            listState.animateScrollToItem(state.messages.lastIndex)
+        }
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            ChatTopBar(
+                isExpanded = isExpanded,
+                providerName = state.selectedProvider?.name,
+                providerColor = state.selectedProvider?.providerType?.badgeColor,
+                modelName = state.selectedModel?.displayName,
+                supportsThinking = state.selectedModel?.supportsThinking == true,
+                supportsSearchGrounding = state.selectedModel?.supportsSearchGrounding == true,
+                backendEnabled = state.backendEnabled,
+                onOpenDrawer = onOpenDrawer,
+                onOpenModelSheet = onOpenModelSheet,
+                onNewChat = onNewChat
+            )
+        },
+        bottomBar = {
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                ChatComposer(
+                    text = state.composerText,
+                    activeModelName = state.selectedModel?.displayName,
+                    supportsThinking = state.selectedModel?.supportsThinking == true,
+                    thinkModeEnabled = state.thinkModeEnabled,
+                    supportsSearchGrounding = state.selectedModel?.supportsSearchGrounding == true,
+                    searchGroundingEnabled = state.searchGroundingEnabled,
+                    pendingAttachments = state.pendingAttachments,
+                    isGenerating = state.isGenerating,
+                    activeSkill = state.activeSkill,
+                    showSlashMenu = state.showSlashMenu,
+                    matchingSlashSkills = state.matchingSlashSkills,
+                    onTextChange = onComposerTextChange,
+                    onSelectSlashSkill = onSelectSlashSkill,
+                    onClearActiveSkill = onClearActiveSkill,
+                    onOpenSkills = onOpenSkills,
+                    onPickMedia = onPickMedia,
+                    onPickFile = onPickFile,
+                    onRemoveAttachment = onRemoveAttachment,
+                    onToggleThinkMode = onToggleThinkMode,
+                    onToggleSearchGrounding = onToggleSearchGrounding,
+                    onSend = onSend,
+                    onStop = onStop,
+                    modifier = Modifier.widthIn(max = 820.dp)
+                )
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            AnimatedContent(
+                targetState = state.messages.isEmpty(),
+                transitionSpec = {
+                    fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) togetherWith
+                        fadeOut(spring(stiffness = Spring.StiffnessMediumLow))
+                },
+                label = "chat_empty_vs_list",
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 820.dp)
+            ) { isEmpty ->
+                if (isEmpty) {
+                    ChatWelcomeCanvas(
+                        hasModel = state.selectedModel != null,
+                        providerName = state.selectedProvider?.name,
+                        modelName = state.selectedModel?.displayName,
+                        supportsThinking = state.selectedModel?.supportsThinking == true,
+                        backendEnabled = state.backendEnabled,
+                        skills = state.skills,
+                        onOpenProviders = onOpenProviders,
+                        onOpenModelSheet = onOpenModelSheet,
+                        onSelectSkill = onSelectSlashSkill,
+                        onQuickPrompt = onQuickPrompt
+                    )
+                } else {
+                    val lastAssistantId = state.messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.id
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        itemsIndexed(
+                            items = state.messages,
+                            key = { _, msg -> msg.id }
+                        ) { _, msg ->
+                            MessageBubble(
+                                message = msg,
+                                isLastAssistant = msg.id == lastAssistantId,
+                                onRegenerate = onRegenerate,
+                                modifier = Modifier.animateItem()
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatTopBar(
+    isExpanded: Boolean,
+    providerName: String?,
+    providerColor: Color?,
+    modelName: String?,
+    supportsThinking: Boolean,
+    supportsSearchGrounding: Boolean,
+    backendEnabled: Boolean,
+    onOpenDrawer: () -> Unit,
+    onOpenModelSheet: () -> Unit,
+    onNewChat: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.94f))
+            .statusBarsPadding()
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        if (!isExpanded) {
+            IconButton(
+                onClick = onOpenDrawer,
+                modifier = Modifier.testTag("open_drawer_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Menu,
+                    contentDescription = stringResource(R.string.open_history_desc),
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        } else {
+            Spacer(modifier = Modifier.size(12.dp))
+        }
+
+        // Provider + Model Selector Pill
+        Row(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(50))
+                .clickable(onClick = onOpenModelSheet)
+                .testTag("model_switcher_pill")
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(providerColor ?: MaterialTheme.colorScheme.primary)
+            )
+            Column(modifier = Modifier.weight(1f, fill = false)) {
+                Text(
+                    text = modelName ?: stringResource(R.string.select_provider_model_fallback),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (providerName != null) {
+                    Text(
+                        text = providerName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (supportsThinking) {
+                Icon(
+                    imageVector = Icons.Rounded.Psychology,
+                    contentDescription = stringResource(R.string.think_mode_label),
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            if (supportsSearchGrounding) {
+                Icon(
+                    imageVector = Icons.Rounded.Public,
+                    contentDescription = stringResource(R.string.search_grounding_label),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            if (backendEnabled) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(EmeraldLive)
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = stringResource(R.string.switch_model_action),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+
+        IconButton(
+            onClick = onNewChat,
+            modifier = Modifier.testTag("top_new_chat_button")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.EditNote,
+                contentDescription = stringResource(R.string.nav_new_chat),
+                tint = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChatWelcomeCanvas(
+    hasModel: Boolean,
+    providerName: String?,
+    modelName: String?,
+    supportsThinking: Boolean,
+    backendEnabled: Boolean,
+    skills: List<LlmSkill>,
+    onOpenProviders: () -> Unit,
+    onOpenModelSheet: () -> Unit,
+    onSelectSkill: (LlmSkill) -> Unit,
+    onQuickPrompt: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        // Hero Banner Art
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(176.dp)
+                .clip(RoundedCornerShape(26.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(26.dp))
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.img_chat_hero),
+                contentDescription = stringResource(R.string.hero_banner_desc),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                MaterialTheme.colorScheme.background.copy(alpha = 0.88f)
+                            )
+                        )
+                    )
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Text(
+                    text = if (hasModel) {
+                        "$modelName ($providerName)${if (supportsThinking) " • ${stringResource(R.string.think_mode_label)}" else ""}"
+                    } else {
+                        stringResource(R.string.composer_placeholder_no_model)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Backend Mode Status Pill
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(50))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Storage,
+                contentDescription = null,
+                tint = if (backendEnabled) EmeraldLive else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = stringResource(
+                    if (backendEnabled) R.string.backend_active_pill else R.string.local_mode_pill
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        if (!hasModel) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp))
+                    .padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Key,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.add_first_key_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = stringResource(R.string.add_first_key_desc),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = onOpenProviders,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("welcome_add_api_key_button")
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text(stringResource(R.string.add_provider_cta))
+                }
+            }
+        } else {
+            if (skills.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.skills_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        skills.take(6).forEach { skill ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f),
+                                        RoundedCornerShape(50)
+                                    )
+                                    .clickable { onSelectSkill(skill) }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                            ) {
+                                Text(
+                                    text = "/${skill.commandName}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val starters = listOf(
+                stringResource(R.string.starter_prompt_1),
+                stringResource(R.string.starter_prompt_2),
+                stringResource(R.string.starter_prompt_3),
+                stringResource(R.string.starter_prompt_4)
+            )
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.quick_prompts_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = stringResource(R.string.switch_model_action),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable(onClick = onOpenModelSheet)
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    starters.forEach { prompt ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                                .clickable { onQuickPrompt(prompt) }
+                                .padding(horizontal = 14.dp, vertical = 11.dp)
+                        ) {
+                            Text(
+                                text = prompt,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

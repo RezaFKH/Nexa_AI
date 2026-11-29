@@ -1,0 +1,117 @@
+package com.example.data.local
+
+import androidx.room.Dao
+import androidx.room.Embedded
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Relation
+import androidx.room.Transaction
+import kotlinx.coroutines.flow.Flow
+
+data class ProviderWithModelsEntity(
+    @Embedded val provider: ProviderEntity,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "providerId"
+    )
+    val models: List<ModelEntity>
+)
+
+@Dao
+interface ProviderDao {
+    @Transaction
+    @Query("SELECT * FROM providers ORDER BY createdAt DESC")
+    fun observeProvidersWithModels(): Flow<List<ProviderWithModelsEntity>>
+
+    @Transaction
+    @Query("SELECT * FROM providers ORDER BY createdAt DESC")
+    suspend fun getProvidersWithModelsOnce(): List<ProviderWithModelsEntity>
+
+    @Query("SELECT * FROM providers WHERE id = :id LIMIT 1")
+    suspend fun getProviderById(id: String): ProviderEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertProvider(provider: ProviderEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertModels(models: List<ModelEntity>)
+
+    @Query("DELETE FROM models WHERE providerId = :providerId")
+    suspend fun deleteModelsForProvider(providerId: String)
+
+    @Query("DELETE FROM providers WHERE id = :providerId")
+    suspend fun deleteProvider(providerId: String)
+
+    @Transaction
+    suspend fun replaceProviderModels(providerId: String, models: List<ModelEntity>) {
+        deleteModelsForProvider(providerId)
+        upsertModels(models)
+    }
+}
+
+@Dao
+interface ConversationDao {
+    @Query("SELECT * FROM conversations ORDER BY isPinned DESC, updatedAt DESC")
+    fun observeConversations(): Flow<List<ConversationEntity>>
+
+    @Query("SELECT * FROM conversations WHERE id = :id LIMIT 1")
+    suspend fun getConversation(id: String): ConversationEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertConversation(conversation: ConversationEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertConversations(conversations: List<ConversationEntity>)
+
+    @Query("UPDATE conversations SET title = :title, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun renameConversation(id: String, title: String, updatedAt: Long)
+
+    @Query("UPDATE conversations SET isPinned = :pinned WHERE id = :id")
+    suspend fun setPinned(id: String, pinned: Boolean)
+
+    @Query("UPDATE conversations SET providerId = :providerId, modelId = :modelId, thinkModeEnabled = :thinkMode, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateModelSelection(id: String, providerId: String?, modelId: String?, thinkMode: Boolean, updatedAt: Long)
+
+    @Query("DELETE FROM conversations WHERE id = :id")
+    suspend fun deleteConversation(id: String)
+}
+
+@Dao
+interface MessageDao {
+    @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY createdAt ASC")
+    fun observeMessages(conversationId: String): Flow<List<MessageEntity>>
+
+    @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY createdAt ASC")
+    suspend fun getMessagesOnce(conversationId: String): List<MessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMessage(message: MessageEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMessages(messages: List<MessageEntity>)
+
+    @Query("DELETE FROM messages WHERE id = :messageId")
+    suspend fun deleteMessage(messageId: String)
+
+    @Query("DELETE FROM messages WHERE conversationId = :conversationId")
+    suspend fun deleteMessagesForConversation(conversationId: String)
+}
+
+@Dao
+interface SkillDao {
+    @Query("SELECT * FROM skills ORDER BY commandName ASC")
+    fun observeSkills(): Flow<List<SkillEntity>>
+
+    @Query("SELECT * FROM skills ORDER BY commandName ASC")
+    suspend fun getSkillsOnce(): List<SkillEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSkill(skill: SkillEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSkills(skills: List<SkillEntity>)
+
+    @Query("DELETE FROM skills WHERE id = :skillId")
+    suspend fun deleteSkill(skillId: String)
+}

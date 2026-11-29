@@ -1,0 +1,614 @@
+package com.example.data.repository
+
+import com.example.data.local.ConversationDao
+import com.example.data.local.ConversationEntity
+import com.example.data.local.MessageDao
+import com.example.data.local.MessageEntity
+import com.example.data.local.ModelEntity
+import com.example.data.local.PreferencesStore
+import com.example.data.local.ProviderDao
+import com.example.data.local.ProviderEntity
+import com.example.data.local.SkillDao
+import com.example.data.local.SkillEntity
+import com.example.data.model.AiModel
+import com.example.data.model.AiProvider
+import com.example.data.model.ChatAttachment
+import com.example.data.model.ChatConversation
+import com.example.data.model.ChatMessage
+import com.example.data.model.GroundingSource
+import com.example.data.model.LlmSkill
+import com.example.data.model.MessageRole
+import com.example.data.model.ProviderType
+import com.example.data.model.ProviderWithModels
+import com.example.data.remote.BackendApiClient
+import com.example.data.remote.LlmGateway
+import com.example.data.remote.StreamEvent
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import java.util.UUID
+
+class ChatRepository(
+    private val providerDao: ProviderDao,
+    private val conversationDao: ConversationDao,
+    private val messageDao: MessageDao,
+    private val skillDao: SkillDao,
+    val preferencesStore: PreferencesStore,
+    private val llmGateway: LlmGateway,
+    private val backendApiClient: BackendApiClient,
+    private val moshi: Moshi
+) {
+    private val attachmentListType = Types.newParameterizedType(List::class.java, ChatAttachment::class.java)
+    private val attachmentAdapter = moshi.adapter<List<ChatAttachment>>(attachmentListType)
+    private val groundingListType = Types.newParameterizedType(List::class.java, GroundingSource::class.java)
+    private val groundingAdapter = moshi.adapter<List<GroundingSource>>(groundingListType)
+
+    fun observeProvidersWithModels(): Flow<List<ProviderWithModels>> =
+        providerDao.observeProvidersWithModels().map { list ->
+            list.map { item ->
+                ProviderWithModels(
+                    provider = AiProvider(
+                        id = item.provider.id,
+                        name = item.provider.name,
+                        providerType = ProviderType.fromString(item.provider.providerType),
+                        baseUrl = item.provider.baseUrl,
+                        apiKey = item.provider.apiKey,
+                        apiKeyHint = item.provider.apiKeyHint,
+                        isActive = item.provider.isActive,
+                        createdAt = item.provider.createdAt
+                    ),
+                    models = item.models.map { m ->
+                        AiModel(
+                            id = m.id,
+                            providerId = m.providerId,
+                            modelId = m.modelId,
+                            displayName = m.displayName,
+                            supportsThinking = m.supportsThinking,
+                            supportsVision = m.supportsVision,
+                            supportsFiles = m.supportsFiles,
+                            supportsSearchGrounding = m.supportsSearchGrounding,
+                            contextWindow = m.contextWindow
+                        )
+                    }.sortedWith(
+                        compareByDescending<AiModel> { it.modelId.equals("gemini-4-hydrogen", ignoreCase = true) }
+                            .thenByDescending { it.supportsThinking }
+                            .thenBy { it.displayName }
+                    )
+                )
+            }
+        }
+
+    fun observeConversations(): Flow<List<ChatConversation>> =
+        conversationDao.observeConversations().map { list ->
+            list.map { c ->
+                ChatConversation(
+                    id = c.id,
+                    title = c.title,
+                    providerId = c.providerId,
+                    modelId = c.modelId,
+                    thinkModeEnabled = c.thinkModeEnabled,
+                    isPinned = c.isPinned,
+                    createdAt = c.createdAt,
+                    updatedAt = c.updatedAt,
+                    previewText = c.previewText
+                )
+            }
+        }
+
+    fun observeMessages(conversationId: String): Flow<List<ChatMessage>> =
+        messageDao.observeMessages(conversationId).map { list ->
+            list.map { m ->
+                val attachments = runCatching {
+                    attachmentAdapter.fromJson(m.attachmentsJson).orEmpty()
+                }.getOrDefault(emptyList())
+                val groundingSources = runCatching {
+                    groundingAdapter.fromJson(m.groundingSourcesJson).orEmpty()
+                }.getOrDefault(emptyList())
+                ChatMessage(
+                    id = m.id,
+                    conversationId = m.conversationId,
+                    role = if (m.role == "USER") MessageRole.USER else MessageRole.ASSISTANT,
+                    content = m.content,
+                    thinkingContent = m.thinkingContent,
+                    modelId = m.modelId,
+                    providerName = m.providerName,
+                    skillCommand = m.skillCommand,
+                    attachments = attachments,
+                    groundingSources = groundingSources,
+                    errorMessage = m.errorMessage,
+                    createdAt = m.createdAt
+                )
+            }
+        }
+
+    fun observeSkills(): Flow<List<LlmSkill>> =
+        skillDao.observeSkills().map { list ->
+            list.map { s ->
+                LlmSkill(
+                    id = s.id,
+                    commandName = s.commandName,
+                    title = s.title,
+                    description = s.description,
+                    systemInstructions = s.systemInstructions,
+                    createdAt = s.createdAt,
+                    updatedAt = s.updatedAt
+                )
+            }
+        }
+
+    suspend fun seedStarterSkillsIfNeeded() {
+        if (preferencesStore.skillsSeeded.first()) return
+        val existing = skillDao.getSkillsOnce()
+        if (existing.isEmpty()) {
+            val now = System.currentTimeMillis()
+            skillDao.upsertSkills(
+                listOf(
+                    SkillEntity(
+                        id = UUID.randomUUID().toString(),
+                        commandName = "summarize",
+                        title = "Executive Summarizer",
+                        description = "Distill long content into crisp bullet points and action items",
+                        systemInstructions = "You are an expert executive summarizer. Produce a concise TL;DR followed by structured key takeaways and actionable next steps.",
+                        createdAt = now,
+                        updatedAt = now
+                    ),
+                    SkillEntity(
+                        id = UUID.randomUUID().toString(),
+                        commandName = "code_review",
+                        title = "Senior Code Reviewer",
+                        description = "Audit code for bugs, security risks, performance, and clean architecture",
+                        systemInstructions = "You are a principal software engineer performing a thorough code review. Identify bugs, edge cases, security issues, and concrete refactoring suggestions with concise examples.",
+                        createdAt = now,
+                        updatedAt = now
+                    ),
+                    SkillEntity(
+                        id = UUID.randomUUID().toString(),
+                        commandName = "persian_pro",
+                        title = "Persian Translator & Editor",
+                        description = "Translate or polish text into natural, fluent Persian",
+                        systemInstructions = "You are an expert Persian (Farsi) translator and editor. Respond in natural, fluent, idiomatic Persian while preserving technical accuracy.",
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                )
+            )
+        }
+        preferencesStore.markSkillsSeeded()
+    }
+
+    fun sanitizeSkillCommand(raw: String): String {
+        return raw.trim()
+            .removePrefix("/")
+            .replace(Regex("\\s+"), "_")
+            .replace(Regex("[^\\p{L}\\p{N}_-]"), "")
+    }
+
+    suspend fun saveSkill(
+        existingId: String?,
+        commandName: String,
+        title: String,
+        description: String,
+        systemInstructions: String
+    ): Result<LlmSkill> {
+        val cleanCmd = sanitizeSkillCommand(commandName)
+        if (cleanCmd.isBlank() || title.isBlank() || systemInstructions.isBlank()) {
+            return Result.failure(IllegalArgumentException("Command name, title, and instructions are required."))
+        }
+        val now = System.currentTimeMillis()
+        val skill = LlmSkill(
+            id = existingId ?: UUID.randomUUID().toString(),
+            commandName = cleanCmd,
+            title = title.trim(),
+            description = description.trim(),
+            systemInstructions = systemInstructions.trim(),
+            createdAt = now,
+            updatedAt = now
+        )
+        val backendEnabled = preferencesStore.backendEnabled.first()
+        val backendUrl = preferencesStore.backendUrl.first()
+        val finalSkill = if (backendEnabled && backendUrl.isNotBlank()) {
+            backendApiClient.upsertSkill(backendUrl, skill).getOrDefault(skill)
+        } else {
+            skill
+        }
+        skillDao.upsertSkill(
+            SkillEntity(
+                id = finalSkill.id,
+                commandName = finalSkill.commandName,
+                title = finalSkill.title,
+                description = finalSkill.description,
+                systemInstructions = finalSkill.systemInstructions,
+                createdAt = finalSkill.createdAt,
+                updatedAt = finalSkill.updatedAt
+            )
+        )
+        return Result.success(finalSkill)
+    }
+
+    suspend fun deleteSkill(skillId: String) {
+        skillDao.deleteSkill(skillId)
+        if (preferencesStore.backendEnabled.first()) {
+            backendApiClient.deleteSkill(preferencesStore.backendUrl.first(), skillId)
+        }
+    }
+
+    suspend fun addProviderAndFetchModels(
+        name: String,
+        providerType: ProviderType,
+        baseUrl: String,
+        apiKey: String
+    ): Result<ProviderWithModels> {
+        val backendEnabled = preferencesStore.backendEnabled.first()
+        val backendUrl = preferencesStore.backendUrl.first()
+
+        if (backendEnabled && backendUrl.isNotBlank()) {
+            val remote = backendApiClient.addProvider(backendUrl, name, providerType, baseUrl, apiKey)
+            if (remote.isSuccess) {
+                val pwm = remote.getOrThrow()
+                saveProviderLocally(pwm.provider, pwm.models)
+                ensureActiveSelection(pwm.provider.id, pwm.models)
+                return Result.success(pwm)
+            }
+            return remote
+        }
+
+        val discovered = llmGateway.fetchModels(providerType, baseUrl, apiKey)
+        if (discovered.isFailure) {
+            return Result.failure(discovered.exceptionOrNull() ?: Exception("Failed to verify API key"))
+        }
+
+        val providerId = llmGateway.newId()
+        val models = llmGateway.buildModelsForProvider(providerId, discovered.getOrThrow())
+        val provider = AiProvider(
+            id = providerId,
+            name = name.ifBlank { providerType.displayName },
+            providerType = providerType,
+            baseUrl = baseUrl.trim().trimEnd('/'),
+            apiKey = apiKey.trim(),
+            apiKeyHint = llmGateway.maskKey(apiKey),
+            isActive = true,
+            createdAt = System.currentTimeMillis()
+        )
+
+        saveProviderLocally(provider, models)
+        ensureActiveSelection(providerId, models)
+        return Result.success(ProviderWithModels(provider, models))
+    }
+
+    private suspend fun saveProviderLocally(provider: AiProvider, models: List<AiModel>) {
+        providerDao.upsertProvider(
+            ProviderEntity(
+                id = provider.id,
+                name = provider.name,
+                providerType = provider.providerType.name,
+                baseUrl = provider.baseUrl,
+                apiKey = provider.apiKey,
+                apiKeyHint = provider.apiKeyHint,
+                isActive = provider.isActive,
+                createdAt = provider.createdAt
+            )
+        )
+        providerDao.replaceProviderModels(
+            provider.id,
+            models.map { m ->
+                ModelEntity(
+                    id = m.id,
+                    providerId = provider.id,
+                    modelId = m.modelId,
+                    displayName = m.displayName,
+                    supportsThinking = m.supportsThinking,
+                    supportsVision = m.supportsVision,
+                    supportsFiles = m.supportsFiles,
+                    supportsSearchGrounding = m.supportsSearchGrounding,
+                    contextWindow = m.contextWindow
+                )
+            }
+        )
+    }
+
+    private suspend fun ensureActiveSelection(providerId: String, models: List<AiModel>) {
+        val currentProvider = preferencesStore.activeProviderId.first()
+        val currentModel = preferencesStore.activeModelId.first()
+        if (currentProvider.isNullOrBlank() || currentModel.isNullOrBlank()) {
+            val defaultModel = models.firstOrNull { it.modelId.equals("gemini-4-hydrogen", ignoreCase = true) }?.modelId
+                ?: models.firstOrNull()?.modelId
+            preferencesStore.setActiveSelection(providerId, defaultModel)
+        }
+    }
+
+    suspend fun refreshModels(provider: AiProvider): Result<List<AiModel>> {
+        val backendEnabled = preferencesStore.backendEnabled.first()
+        val backendUrl = preferencesStore.backendUrl.first()
+
+        if (backendEnabled && backendUrl.isNotBlank() && provider.apiKey.isBlank()) {
+            val remote = backendApiClient.refreshProviderModels(backendUrl, provider.id)
+            if (remote.isSuccess) {
+                val models = remote.getOrThrow()
+                providerDao.replaceProviderModels(
+                    provider.id,
+                    models.map { m ->
+                        ModelEntity(
+                            id = m.id,
+                            providerId = provider.id,
+                            modelId = m.modelId,
+                            displayName = m.displayName,
+                            supportsThinking = m.supportsThinking,
+                            supportsVision = m.supportsVision,
+                            supportsFiles = m.supportsFiles,
+                            supportsSearchGrounding = m.supportsSearchGrounding,
+                            contextWindow = m.contextWindow
+                        )
+                    }
+                )
+            }
+            return remote
+        }
+
+        val discovered = llmGateway.fetchModels(provider.providerType, provider.baseUrl, provider.apiKey)
+        if (discovered.isFailure) {
+            return Result.failure(discovered.exceptionOrNull() ?: Exception("Refresh failed"))
+        }
+        val models = llmGateway.buildModelsForProvider(provider.id, discovered.getOrThrow())
+        providerDao.replaceProviderModels(
+            provider.id,
+            models.map { m ->
+                ModelEntity(
+                    id = m.id,
+                    providerId = provider.id,
+                    modelId = m.modelId,
+                    displayName = m.displayName,
+                    supportsThinking = m.supportsThinking,
+                    supportsVision = m.supportsVision,
+                    supportsFiles = m.supportsFiles,
+                    supportsSearchGrounding = m.supportsSearchGrounding,
+                    contextWindow = m.contextWindow
+                )
+            }
+        )
+        return Result.success(models)
+    }
+
+    suspend fun deleteProvider(providerId: String) {
+        val backendEnabled = preferencesStore.backendEnabled.first()
+        val backendUrl = preferencesStore.backendUrl.first()
+        if (backendEnabled && backendUrl.isNotBlank()) {
+            backendApiClient.deleteProvider(backendUrl, providerId)
+        }
+        providerDao.deleteProvider(providerId)
+
+        val currentProvider = preferencesStore.activeProviderId.first()
+        if (currentProvider == providerId) {
+            val remaining = providerDao.getProvidersWithModelsOnce().firstOrNull()
+            preferencesStore.setActiveSelection(
+                remaining?.provider?.id,
+                remaining?.models?.firstOrNull()?.modelId
+            )
+        }
+    }
+
+    suspend fun createConversation(
+        title: String,
+        providerId: String?,
+        modelId: String?,
+        thinkMode: Boolean
+    ): ChatConversation {
+        val backendEnabled = preferencesStore.backendEnabled.first()
+        val backendUrl = preferencesStore.backendUrl.first()
+        val now = System.currentTimeMillis()
+
+        val created = if (backendEnabled && backendUrl.isNotBlank()) {
+            backendApiClient.createConversation(backendUrl, title, providerId, modelId, thinkMode).getOrNull()
+        } else {
+            null
+        }
+
+        val conv = created ?: ChatConversation(
+            id = UUID.randomUUID().toString(),
+            title = title,
+            providerId = providerId,
+            modelId = modelId,
+            thinkModeEnabled = thinkMode,
+            isPinned = false,
+            createdAt = now,
+            updatedAt = now
+        )
+
+        conversationDao.upsertConversation(
+            ConversationEntity(
+                id = conv.id,
+                title = conv.title,
+                providerId = conv.providerId,
+                modelId = conv.modelId,
+                thinkModeEnabled = conv.thinkModeEnabled,
+                isPinned = conv.isPinned,
+                createdAt = conv.createdAt,
+                updatedAt = conv.updatedAt
+            )
+        )
+        return conv
+    }
+
+    suspend fun renameConversation(id: String, newTitle: String) {
+        val trimmed = newTitle.trim()
+        if (trimmed.isEmpty()) return
+        conversationDao.renameConversation(id, trimmed, System.currentTimeMillis())
+        if (preferencesStore.backendEnabled.first()) {
+            backendApiClient.updateConversation(preferencesStore.backendUrl.first(), id, title = trimmed)
+        }
+    }
+
+    suspend fun setConversationPinned(id: String, pinned: Boolean) {
+        conversationDao.setPinned(id, pinned)
+        if (preferencesStore.backendEnabled.first()) {
+            backendApiClient.updateConversation(preferencesStore.backendUrl.first(), id, isPinned = pinned)
+        }
+    }
+
+    suspend fun updateConversationModel(id: String, providerId: String?, modelId: String?, thinkMode: Boolean) {
+        conversationDao.updateModelSelection(id, providerId, modelId, thinkMode, System.currentTimeMillis())
+        if (preferencesStore.backendEnabled.first()) {
+            backendApiClient.updateConversation(
+                preferencesStore.backendUrl.first(),
+                id,
+                providerId = providerId,
+                modelId = modelId,
+                thinkMode = thinkMode
+            )
+        }
+    }
+
+    suspend fun deleteConversation(id: String) {
+        conversationDao.deleteConversation(id)
+        if (preferencesStore.backendEnabled.first()) {
+            backendApiClient.deleteConversation(preferencesStore.backendUrl.first(), id)
+        }
+    }
+
+    suspend fun saveMessage(message: ChatMessage, updateConversationPreview: Boolean = true) {
+        // Store lightweight attachment metadata (keep uriString & fileName/mimeType, strip huge base64 for DB compactness)
+        val storedAttachments = message.attachments.map {
+            it.copy(base64Data = null, extractedText = it.extractedText?.take(500))
+        }
+        messageDao.upsertMessage(
+            MessageEntity(
+                id = message.id,
+                conversationId = message.conversationId,
+                role = message.role.name,
+                content = message.content,
+                thinkingContent = message.thinkingContent,
+                modelId = message.modelId,
+                providerName = message.providerName,
+                skillCommand = message.skillCommand,
+                attachmentsJson = attachmentAdapter.toJson(storedAttachments),
+                groundingSourcesJson = groundingAdapter.toJson(message.groundingSources),
+                errorMessage = message.errorMessage,
+                createdAt = message.createdAt
+            )
+        )
+        if (updateConversationPreview) {
+            val conv = conversationDao.getConversation(message.conversationId)
+            if (conv != null) {
+                val preview = message.content.replace("\n", " ").take(90)
+                conversationDao.upsertConversation(
+                    conv.copy(
+                        updatedAt = System.currentTimeMillis(),
+                        previewText = preview.ifBlank { conv.previewText }
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun deleteMessage(messageId: String) {
+        messageDao.deleteMessage(messageId)
+    }
+
+    suspend fun streamAssistantResponse(
+        conversationId: String,
+        provider: AiProvider,
+        model: AiModel,
+        history: List<ChatMessage>,
+        latestUserText: String,
+        latestAttachments: List<ChatAttachment>,
+        thinkMode: Boolean,
+        searchGrounding: Boolean = false,
+        systemPrompt: String = ""
+    ): Flow<StreamEvent> {
+        val backendEnabled = preferencesStore.backendEnabled.first()
+        val backendUrl = preferencesStore.backendUrl.first()
+
+        // If backend sync mode is active and provider is synced on backend (no local key or user chose backend proxy)
+        return if (backendEnabled && backendUrl.isNotBlank() && provider.apiKey.isBlank()) {
+            backendApiClient.streamCompletion(
+                baseUrl = backendUrl,
+                conversationId = conversationId,
+                providerId = provider.id,
+                modelId = model.modelId,
+                content = latestUserText,
+                attachments = latestAttachments,
+                thinkMode = thinkMode,
+                searchGrounding = searchGrounding,
+                systemPrompt = systemPrompt
+            )
+        } else {
+            llmGateway.streamChat(
+                providerType = provider.providerType,
+                baseUrl = provider.baseUrl,
+                apiKey = provider.apiKey,
+                model = model,
+                history = history,
+                pendingAttachments = latestAttachments,
+                thinkMode = thinkMode,
+                searchGrounding = searchGrounding,
+                systemPrompt = systemPrompt
+            )
+        }
+    }
+
+    suspend fun testAndSyncBackend(baseUrl: String): Result<String> {
+        val health = backendApiClient.checkHealth(baseUrl)
+        if (health.isFailure) return health
+
+        val remoteProviders = backendApiClient.fetchProviders(baseUrl).getOrNull().orEmpty()
+        for (pwm in remoteProviders) {
+            val existingLocal = providerDao.getProviderById(pwm.provider.id)
+            val mergedProvider = pwm.provider.copy(apiKey = existingLocal?.apiKey ?: "")
+            saveProviderLocally(mergedProvider, pwm.models)
+        }
+
+        val remoteChats = backendApiClient.fetchConversations(baseUrl).getOrNull().orEmpty()
+        for (chat in remoteChats) {
+            conversationDao.upsertConversation(
+                ConversationEntity(
+                    id = chat.id,
+                    title = chat.title,
+                    providerId = chat.providerId,
+                    modelId = chat.modelId,
+                    thinkModeEnabled = chat.thinkModeEnabled,
+                    isPinned = chat.isPinned,
+                    createdAt = chat.createdAt,
+                    updatedAt = chat.updatedAt,
+                    previewText = chat.previewText
+                )
+            )
+            val msgs = backendApiClient.fetchMessages(baseUrl, chat.id).getOrNull().orEmpty()
+            messageDao.upsertMessages(
+                msgs.map { m ->
+                    MessageEntity(
+                        id = m.id,
+                        conversationId = m.conversationId,
+                        role = m.role.name,
+                        content = m.content,
+                        thinkingContent = m.thinkingContent,
+                        modelId = m.modelId,
+                        providerName = m.providerName,
+                        attachmentsJson = "[]",
+                        groundingSourcesJson = groundingAdapter.toJson(m.groundingSources),
+                        createdAt = m.createdAt
+                    )
+                }
+            )
+        }
+
+        val remoteSkills = backendApiClient.fetchSkills(baseUrl).getOrNull().orEmpty()
+        if (remoteSkills.isNotEmpty()) {
+            skillDao.upsertSkills(
+                remoteSkills.map { s ->
+                    SkillEntity(
+                        id = s.id,
+                        commandName = s.commandName,
+                        title = s.title,
+                        description = s.description,
+                        systemInstructions = s.systemInstructions,
+                        createdAt = s.createdAt,
+                        updatedAt = s.updatedAt
+                    )
+                }
+            )
+        }
+
+        return Result.success("${health.getOrThrow()} • Synced ${remoteProviders.size} providers, ${remoteChats.size} chats & ${remoteSkills.size} skills")
+    }
+}
