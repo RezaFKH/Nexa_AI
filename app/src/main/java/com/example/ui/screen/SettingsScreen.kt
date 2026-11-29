@@ -1,5 +1,7 @@
 package com.example.ui.screen
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -146,20 +148,24 @@ fun SettingsScreen(
                             AppLanguage.PERSIAN to stringResource(R.string.language_persian)
                         ).forEach { (lang, label) ->
                             val selected = state.appLanguage == lang
+                            val pillBg by animateColorAsState(
+                                targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surface,
+                                animationSpec = tween(220),
+                                label = "lang_bg_${lang.name}"
+                            )
+                            val pillBorder by animateColorAsState(
+                                targetValue = if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outlineVariant,
+                                animationSpec = tween(220),
+                                label = "lang_border_${lang.name}"
+                            )
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(
-                                        if (selected) MaterialTheme.colorScheme.primaryContainer
-                                        else MaterialTheme.colorScheme.surface
-                                    )
-                                    .border(
-                                        1.dp,
-                                        if (selected) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.outlineVariant,
-                                        RoundedCornerShape(14.dp)
-                                    )
+                                    .background(pillBg)
+                                    .border(1.dp, pillBorder, RoundedCornerShape(14.dp))
                                     .clickable {
                                         if (!selected) {
                                             viewModel.setAppLanguage(lang)
@@ -348,20 +354,24 @@ fun SettingsScreen(
                             Triple(ThemeMode.SYSTEM, stringResource(R.string.theme_system), Icons.Rounded.SettingsSuggest)
                         ).forEach { (mode, label, icon) ->
                             val selected = state.themeMode == mode
+                            val pillBg by animateColorAsState(
+                                targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surface,
+                                animationSpec = tween(220),
+                                label = "theme_bg_${mode.name}"
+                            )
+                            val pillBorder by animateColorAsState(
+                                targetValue = if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outlineVariant,
+                                animationSpec = tween(220),
+                                label = "theme_border_${mode.name}"
+                            )
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(
-                                        if (selected) MaterialTheme.colorScheme.primaryContainer
-                                        else MaterialTheme.colorScheme.surface
-                                    )
-                                    .border(
-                                        1.dp,
-                                        if (selected) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.outlineVariant,
-                                        RoundedCornerShape(14.dp)
-                                    )
+                                    .background(pillBg)
+                                    .border(1.dp, pillBorder, RoundedCornerShape(14.dp))
                                     .clickable { viewModel.setThemeMode(mode) }
                                     .padding(vertical = 12.dp),
                                 horizontalArrangement = Arrangement.Center,

@@ -1,18 +1,30 @@
 package com.example
 
 import android.content.Context
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
@@ -37,6 +49,9 @@ object Routes {
     const val SETTINGS = "settings"
 }
 
+private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+private val EmphasizedEasing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
+
 class MainActivity : ComponentActivity() {
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(newBase)
@@ -55,9 +70,31 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val themeMode by container.preferencesStore.themeMode
-                .collectAsStateWithLifecycle(initialValue = ThemeMode.DARK)
+                .collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
+            val systemDark = isSystemInDarkTheme()
+            val useDark = when (themeMode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.DARK -> true
+                ThemeMode.LIGHT -> false
+            }
 
             val layoutDirection = if (isPersian) LayoutDirection.Rtl else LayoutDirection.Ltr
+
+            DisposableEffect(useDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (useDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (useDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                )
+                onDispose {}
+            }
 
             SideEffect {
                 window.decorView.layoutDirection =
@@ -70,6 +107,11 @@ class MainActivity : ComponentActivity() {
                     val chatViewModel: ChatViewModel = viewModel(
                         factory = ChatViewModel.factory(container.chatRepository)
                     )
+                    val safeBack: () -> Unit = {
+                        if (navController.currentBackStackEntry?.lifecycle?.currentState == Lifecycle.State.RESUMED) {
+                            navController.popBackStack()
+                        }
+                    }
 
                     NavHost(
                         navController = navController,
@@ -77,25 +119,49 @@ class MainActivity : ComponentActivity() {
                         enterTransition = {
                             slideIntoContainer(
                                 AnimatedContentTransitionScope.SlideDirection.Start,
-                                animationSpec = tween(260)
+                                animationSpec = tween(420, easing = EmphasizedDecelerate)
+                            ) + fadeIn(
+                                animationSpec = tween(280, easing = LinearOutSlowInEasing)
+                            ) + scaleIn(
+                                initialScale = 0.965f,
+                                animationSpec = tween(420, easing = EmphasizedDecelerate)
                             )
                         },
                         exitTransition = {
                             slideOutOfContainer(
                                 AnimatedContentTransitionScope.SlideDirection.Start,
-                                animationSpec = tween(260)
+                                animationSpec = tween(420, easing = EmphasizedDecelerate),
+                                targetOffset = { it / 5 }
+                            ) + fadeOut(
+                                targetAlpha = 0.88f,
+                                animationSpec = tween(320, easing = EmphasizedDecelerate)
+                            ) + scaleOut(
+                                targetScale = 0.965f,
+                                animationSpec = tween(420, easing = EmphasizedDecelerate)
                             )
                         },
                         popEnterTransition = {
                             slideIntoContainer(
                                 AnimatedContentTransitionScope.SlideDirection.End,
-                                animationSpec = tween(260)
+                                animationSpec = tween(420, easing = EmphasizedDecelerate),
+                                initialOffset = { it / 5 }
+                            ) + fadeIn(
+                                initialAlpha = 0.88f,
+                                animationSpec = tween(340, easing = EmphasizedDecelerate)
+                            ) + scaleIn(
+                                initialScale = 0.965f,
+                                animationSpec = tween(420, easing = EmphasizedDecelerate)
                             )
                         },
                         popExitTransition = {
                             slideOutOfContainer(
                                 AnimatedContentTransitionScope.SlideDirection.End,
-                                animationSpec = tween(260)
+                                animationSpec = tween(420, easing = EmphasizedDecelerate)
+                            ) + fadeOut(
+                                animationSpec = tween(340, delayMillis = 40, easing = EmphasizedDecelerate)
+                            ) + scaleOut(
+                                targetScale = 0.96f,
+                                animationSpec = tween(420, easing = EmphasizedDecelerate)
                             )
                         }
                     ) {
@@ -113,7 +179,7 @@ class MainActivity : ComponentActivity() {
                             )
                             ProvidersScreen(
                                 viewModel = providersViewModel,
-                                onBack = { navController.popBackStack() }
+                                onBack = safeBack
                             )
                         }
                         composable(Routes.SKILLS) {
@@ -122,7 +188,7 @@ class MainActivity : ComponentActivity() {
                             )
                             SkillsScreen(
                                 viewModel = skillsViewModel,
-                                onBack = { navController.popBackStack() }
+                                onBack = safeBack
                             )
                         }
                         composable(Routes.SETTINGS) {
@@ -131,7 +197,7 @@ class MainActivity : ComponentActivity() {
                             )
                             SettingsScreen(
                                 viewModel = settingsViewModel,
-                                onBack = { navController.popBackStack() }
+                                onBack = safeBack
                             )
                         }
                     }

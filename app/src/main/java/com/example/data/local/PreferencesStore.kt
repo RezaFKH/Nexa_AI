@@ -37,8 +37,8 @@ class PreferencesStore(private val context: Context) {
     val themeMode: Flow<ThemeMode> = context.dataStore.data.map { prefs ->
         when (prefs[Keys.THEME_MODE]) {
             ThemeMode.LIGHT.name -> ThemeMode.LIGHT
-            ThemeMode.SYSTEM.name -> ThemeMode.SYSTEM
-            else -> ThemeMode.DARK
+            ThemeMode.DARK.name -> ThemeMode.DARK
+            else -> ThemeMode.SYSTEM
         }
     }
     val appLanguage: Flow<AppLanguage> = context.dataStore.data.map { prefs ->

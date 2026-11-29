@@ -7,10 +7,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -63,6 +65,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -72,14 +75,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.model.LlmSkill
 import com.example.data.model.MessageRole
@@ -131,9 +139,22 @@ fun ChatScreen(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isExpanded = maxWidth >= 840.dp
+        var drawerWidthPx by remember { mutableFloatStateOf(0f) }
+        val layoutDirection = LocalLayoutDirection.current
 
         BackHandler(enabled = !isExpanded && drawerState.isOpen) {
             scope.launch { drawerState.close() }
+        }
+
+        val navigateAfterDrawer: (() -> Unit) -> Unit = { navigate ->
+            if (!isExpanded && drawerState.isOpen) {
+                scope.launch {
+                    drawerState.close()
+                    navigate()
+                }
+            } else {
+                navigate()
+            }
         }
 
         val drawerContent: @Composable () -> Unit = {
@@ -146,27 +167,33 @@ fun ChatScreen(
                 backendEnabled = state.backendEnabled,
                 onSearchChange = viewModel::onSearchQueryChange,
                 onNewChat = {
-                    viewModel.startNewChat()
-                    if (!isExpanded) scope.launch { drawerState.close() }
+                    if (!isExpanded) {
+                        scope.launch {
+                            drawerState.close()
+                            viewModel.startNewChat()
+                        }
+                    } else {
+                        viewModel.startNewChat()
+                    }
                 },
                 onSelectConversation = { id ->
-                    viewModel.selectConversation(id)
-                    if (!isExpanded) scope.launch { drawerState.close() }
+                    if (!isExpanded) {
+                        scope.launch {
+                            drawerState.close()
+                            viewModel.selectConversation(id)
+                        }
+                    } else {
+                        viewModel.selectConversation(id)
+                    }
                 },
                 onRenameConversation = viewModel::renameConversation,
                 onTogglePin = viewModel::togglePinConversation,
                 onDeleteConversation = viewModel::deleteConversation,
-                onOpenProviders = {
-                    if (!isExpanded) scope.launch { drawerState.close() }
-                    onOpenProviders()
-                },
-                onOpenSkills = {
-                    if (!isExpanded) scope.launch { drawerState.close() }
-                    onOpenSkills()
-                },
-                onOpenSettings = {
-                    if (!isExpanded) scope.launch { drawerState.close() }
-                    onOpenSettings()
+                onOpenProviders = { navigateAfterDrawer(onOpenProviders) },
+                onOpenSkills = { navigateAfterDrawer(onOpenSkills) },
+                onOpenSettings = { navigateAfterDrawer(onOpenSettings) },
+                onDrawerWidthMeasured = { measured ->
+                    if (measured > 0f) drawerWidthPx = measured
                 }
             )
         }
@@ -219,7 +246,29 @@ fun ChatScreen(
                 drawerState = drawerState,
                 drawerContent = drawerContent
             ) {
-                mainContent()
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val offset = drawerState.currentOffset
+                            val progress = if (!offset.isNaN() && drawerWidthPx > 0f) {
+                                (1f - (abs(offset) / drawerWidthPx)).coerceIn(0f, 1f)
+                            } else {
+                                0f
+                            }
+                            val dirSign = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
+                            val scale = 1f - (0.03f * progress)
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = dirSign * drawerWidthPx * 0.12f * progress
+                            if (progress > 0.01f) {
+                                clip = true
+                                shape = RoundedCornerShape((20f * progress).dp)
+                            }
+                        }
+                ) {
+                    mainContent()
+                }
             }
         }
     }
@@ -331,8 +380,10 @@ private fun ChatWorkspace(
             AnimatedContent(
                 targetState = state.messages.isEmpty(),
                 transitionSpec = {
-                    fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) togetherWith
-                        fadeOut(spring(stiffness = Spring.StiffnessMediumLow))
+                    (fadeIn(tween(240)) + scaleIn(
+                        initialScale = 0.985f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                    )) togetherWith (fadeOut(tween(180)) + scaleOut(targetScale = 0.985f))
                 },
                 label = "chat_empty_vs_list",
                 modifier = Modifier
@@ -527,8 +578,12 @@ private fun ChatWelcomeCanvas(
                 .clip(RoundedCornerShape(26.dp))
                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(26.dp))
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.img_chat_hero),
+            val heroContext = LocalContext.current
+            AsyncImage(
+                model = ImageRequest.Builder(heroContext)
+                    .data(R.drawable.img_chat_hero)
+                    .crossfade(220)
+                    .build(),
                 contentDescription = stringResource(R.string.hero_banner_desc),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

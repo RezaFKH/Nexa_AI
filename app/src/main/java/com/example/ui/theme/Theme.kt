@@ -88,7 +88,7 @@ enum class AppLanguage {
 
 @Composable
 fun AetherChatTheme(
-    themeMode: ThemeMode = ThemeMode.DARK,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
     isPersian: Boolean = false,
     content: @Composable () -> Unit
 ) {
@@ -97,9 +97,30 @@ fun AetherChatTheme(
         ThemeMode.DARK -> true
         ThemeMode.LIGHT -> false
     }
+    val targetScheme = if (useDark) DarkColorScheme else LightColorScheme
+    val animSpec = androidx.compose.animation.core.tween<Color>(durationMillis = 260)
+    val animatedScheme = targetScheme.copy(
+        primary = androidx.compose.animation.animateColorAsState(targetScheme.primary, animSpec, label = "c_primary").value,
+        onPrimary = androidx.compose.animation.animateColorAsState(targetScheme.onPrimary, animSpec, label = "c_onPrimary").value,
+        primaryContainer = androidx.compose.animation.animateColorAsState(targetScheme.primaryContainer, animSpec, label = "c_primaryContainer").value,
+        onPrimaryContainer = androidx.compose.animation.animateColorAsState(targetScheme.onPrimaryContainer, animSpec, label = "c_onPrimaryContainer").value,
+        secondary = androidx.compose.animation.animateColorAsState(targetScheme.secondary, animSpec, label = "c_secondary").value,
+        secondaryContainer = androidx.compose.animation.animateColorAsState(targetScheme.secondaryContainer, animSpec, label = "c_secondaryContainer").value,
+        background = androidx.compose.animation.animateColorAsState(targetScheme.background, animSpec, label = "c_background").value,
+        onBackground = androidx.compose.animation.animateColorAsState(targetScheme.onBackground, animSpec, label = "c_onBackground").value,
+        surface = androidx.compose.animation.animateColorAsState(targetScheme.surface, animSpec, label = "c_surface").value,
+        onSurface = androidx.compose.animation.animateColorAsState(targetScheme.onSurface, animSpec, label = "c_onSurface").value,
+        surfaceVariant = androidx.compose.animation.animateColorAsState(targetScheme.surfaceVariant, animSpec, label = "c_surfaceVariant").value,
+        onSurfaceVariant = androidx.compose.animation.animateColorAsState(targetScheme.onSurfaceVariant, animSpec, label = "c_onSurfaceVariant").value,
+        surfaceContainerLow = androidx.compose.animation.animateColorAsState(targetScheme.surfaceContainerLow, animSpec, label = "c_surfaceContainerLow").value,
+        surfaceContainer = androidx.compose.animation.animateColorAsState(targetScheme.surfaceContainer, animSpec, label = "c_surfaceContainer").value,
+        surfaceContainerHigh = androidx.compose.animation.animateColorAsState(targetScheme.surfaceContainerHigh, animSpec, label = "c_surfaceContainerHigh").value,
+        outline = androidx.compose.animation.animateColorAsState(targetScheme.outline, animSpec, label = "c_outline").value,
+        outlineVariant = androidx.compose.animation.animateColorAsState(targetScheme.outlineVariant, animSpec, label = "c_outlineVariant").value
+    )
 
     MaterialTheme(
-        colorScheme = if (useDark) DarkColorScheme else LightColorScheme,
+        colorScheme = animatedScheme,
         typography = buildAppTypography(isPersian = isPersian),
         shapes = AppShapes,
         content = content

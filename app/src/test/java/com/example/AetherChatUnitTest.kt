@@ -6,6 +6,8 @@ import com.example.data.model.ProviderType
 import com.example.data.remote.DiscoveredModel
 import com.example.data.remote.LlmGateway
 import com.example.ui.theme.AppLanguage
+import com.example.ui.theme.ThemeMode
+import com.example.ui.viewmodel.SettingsUiState
 import com.example.util.AttachmentHelper
 import com.example.util.LocaleHelper
 import okhttp3.OkHttpClient
@@ -79,5 +81,6 @@ class AetherChatUnitTest {
         assertTrue(LocaleHelper.isPersian(AppLanguage.PERSIAN))
         assertFalse(LocaleHelper.isPersian(AppLanguage.ENGLISH))
         assertFalse(LocaleHelper.isPersian(AppLanguage.SYSTEM))
+        assertEquals(ThemeMode.SYSTEM, SettingsUiState().themeMode)
     }
 }

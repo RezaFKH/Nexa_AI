@@ -23,7 +23,7 @@ sealed class SettingsStatus {
 data class SettingsUiState(
     val backendEnabled: Boolean = false,
     val backendUrl: String = "http://10.0.2.2:3000",
-    val themeMode: ThemeMode = ThemeMode.DARK,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val appLanguage: AppLanguage = AppLanguage.SYSTEM,
     val isTestingConnection: Boolean = false,
     val connectionSuccess: Boolean? = null,
