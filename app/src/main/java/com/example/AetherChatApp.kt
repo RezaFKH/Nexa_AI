@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.room.Room
 import com.example.data.local.AetherDatabase
 import com.example.data.local.PreferencesStore
+import com.example.data.remote.AcademicResearchClient
 import com.example.data.remote.BackendApiClient
 import com.example.data.remote.LlmGateway
 import com.example.data.repository.ChatRepository
@@ -33,6 +34,7 @@ class AppContainer(application: Application) {
 
     val preferencesStore = PreferencesStore(application)
     val llmGateway = LlmGateway(okHttpClient)
+    val academicResearchClient = AcademicResearchClient(okHttpClient)
     val backendApiClient = BackendApiClient(okHttpClient)
 
     val chatRepository = ChatRepository(
@@ -42,6 +44,7 @@ class AppContainer(application: Application) {
         skillDao = database.skillDao(),
         preferencesStore = preferencesStore,
         llmGateway = llmGateway,
+        academicResearchClient = academicResearchClient,
         backendApiClient = backendApiClient,
         moshi = moshi
     )

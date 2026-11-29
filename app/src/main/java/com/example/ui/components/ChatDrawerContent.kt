@@ -22,8 +22,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
@@ -61,6 +63,7 @@ import com.example.ui.theme.EmeraldLive
 @Composable
 fun ChatDrawerContent(
     conversations: List<ChatConversation>,
+    matchedSnippets: Map<String, String> = emptyMap(),
     activeConversationId: String?,
     searchQuery: String,
     providerCount: Int,
@@ -140,12 +143,25 @@ fun ChatDrawerContent(
                 }
             }
 
-            // Search history
+            // Search message history & titles
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = onSearchChange,
                 placeholder = { Text(stringResource(R.string.search_chats_hint)) },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { onSearchChange("") },
+                            modifier = Modifier.testTag("drawer_clear_search_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.clear_search_desc)
+                            )
+                        }
+                    }
+                },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
@@ -153,11 +169,53 @@ fun ChatDrawerContent(
                     .testTag("drawer_search_input")
             )
 
+            // Section Header for Room-persisted previous sessions
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.previous_chats_header),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (conversations.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.surfaceContainer)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "${conversations.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
             // Conversations list
             LazyColumn(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("drawer_conversations_list"),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
-                contentPadding = PaddingValues(vertical = 4.dp)
+                contentPadding = PaddingValues(vertical = 2.dp)
             ) {
                 if (conversations.isEmpty()) {
                     item {
@@ -186,6 +244,7 @@ fun ChatDrawerContent(
                     items(conversations, key = { it.id }) { conv ->
                         ConversationHistoryRow(
                             conversation = conv,
+                            matchedSnippet = matchedSnippets[conv.id],
                             isSelected = conv.id == activeConversationId,
                             onClick = { onSelectConversation(conv.id) },
                             onRename = {
@@ -345,6 +404,7 @@ fun ChatDrawerContent(
 @Composable
 private fun ConversationHistoryRow(
     conversation: ChatConversation,
+    matchedSnippet: String?,
     isSelected: Boolean,
     onClick: () -> Unit,
     onRename: () -> Unit,
@@ -375,12 +435,20 @@ private fun ConversationHistoryRow(
     ) {
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
+                if (isSelected) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                    )
+                }
                 if (conversation.isPinned) {
                     Icon(
                         imageVector = Icons.Rounded.PushPin,
@@ -392,18 +460,50 @@ private fun ConversationHistoryRow(
                 Text(
                     text = conversation.title,
                     style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = if (isSelected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            if (!conversation.modelId.isNullOrBlank()) {
+            val secondaryPreview = matchedSnippet ?: conversation.previewText
+            if (secondaryPreview.isNotBlank()) {
                 Text(
-                    text = conversation.modelId,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = secondaryPreview,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (matchedSnippet != null) {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (!conversation.modelId.isNullOrBlank()) {
+                    Text(
+                        text = conversation.modelId,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Text(
+                        text = "•",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                }
+                Text(
+                    text = formatRelativeTimestamp(conversation.updatedAt),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    maxLines = 1
                 )
             }
         }
@@ -467,5 +567,21 @@ private fun ConversationHistoryRow(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun formatRelativeTimestamp(timestampMillis: Long): String {
+    val diff = (System.currentTimeMillis() - timestampMillis).coerceAtLeast(0L)
+    val minutes = diff / 60_000L
+    val hours = diff / 3_600_000L
+    val days = diff / 86_400_000L
+    return when {
+        minutes < 1L -> stringResource(R.string.time_just_now)
+        minutes < 60L -> stringResource(R.string.time_minutes_ago, minutes.toInt())
+        hours < 24L -> stringResource(R.string.time_hours_ago, hours.toInt())
+        days < 7L -> stringResource(R.string.time_days_ago, days.toInt())
+        else -> java.text.DateFormat.getDateInstance(java.text.DateFormat.SHORT)
+            .format(java.util.Date(timestampMillis))
     }
 }

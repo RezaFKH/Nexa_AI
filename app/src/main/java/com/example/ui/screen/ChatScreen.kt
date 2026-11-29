@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
@@ -160,6 +161,7 @@ fun ChatScreen(
         val drawerContent: @Composable () -> Unit = {
             ChatDrawerContent(
                 conversations = state.filteredConversations,
+                matchedSnippets = state.matchedSnippets,
                 activeConversationId = state.activeConversationId,
                 searchQuery = state.searchQuery,
                 providerCount = state.providersWithModels.size,
@@ -229,6 +231,7 @@ fun ChatScreen(
                 onRemoveAttachment = viewModel::removeAttachment,
                 onToggleThinkMode = viewModel::toggleThinkMode,
                 onToggleSearchGrounding = viewModel::toggleSearchGrounding,
+                onToggleResearchMode = viewModel::toggleResearchMode,
                 onSend = { viewModel.sendMessage() },
                 onStop = viewModel::stopGeneration,
                 onRegenerate = viewModel::regenerateLastResponse,
@@ -302,6 +305,7 @@ private fun ChatWorkspace(
     onRemoveAttachment: (String) -> Unit,
     onToggleThinkMode: () -> Unit,
     onToggleSearchGrounding: () -> Unit,
+    onToggleResearchMode: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
     onRegenerate: () -> Unit,
@@ -332,6 +336,7 @@ private fun ChatWorkspace(
                 modelName = state.selectedModel?.displayName,
                 supportsThinking = state.selectedModel?.supportsThinking == true,
                 supportsSearchGrounding = state.selectedModel?.supportsSearchGrounding == true,
+                researchModeEnabled = state.researchModeEnabled,
                 backendEnabled = state.backendEnabled,
                 onOpenDrawer = onOpenDrawer,
                 onOpenModelSheet = onOpenModelSheet,
@@ -350,11 +355,15 @@ private fun ChatWorkspace(
                     thinkModeEnabled = state.thinkModeEnabled,
                     supportsSearchGrounding = state.selectedModel?.supportsSearchGrounding == true,
                     searchGroundingEnabled = state.searchGroundingEnabled,
+                    researchModeEnabled = state.researchModeEnabled,
                     pendingAttachments = state.pendingAttachments,
                     isGenerating = state.isGenerating,
                     activeSkill = state.activeSkill,
                     showSlashMenu = state.showSlashMenu,
                     matchingSlashSkills = state.matchingSlashSkills,
+                    usedContextTokens = state.usedContextTokens,
+                    maxContextTokens = state.maxContextTokens,
+                    contextUsageFraction = state.contextUsageFraction,
                     onTextChange = onComposerTextChange,
                     onSelectSlashSkill = onSelectSlashSkill,
                     onClearActiveSkill = onClearActiveSkill,
@@ -364,6 +373,7 @@ private fun ChatWorkspace(
                     onRemoveAttachment = onRemoveAttachment,
                     onToggleThinkMode = onToggleThinkMode,
                     onToggleSearchGrounding = onToggleSearchGrounding,
+                    onToggleResearchMode = onToggleResearchMode,
                     onSend = onSend,
                     onStop = onStop,
                     modifier = Modifier.widthIn(max = 820.dp)
@@ -437,6 +447,7 @@ private fun ChatTopBar(
     modelName: String?,
     supportsThinking: Boolean,
     supportsSearchGrounding: Boolean,
+    researchModeEnabled: Boolean,
     backendEnabled: Boolean,
     onOpenDrawer: () -> Unit,
     onOpenModelSheet: () -> Unit,
@@ -516,6 +527,14 @@ private fun ChatTopBar(
                     imageVector = Icons.Rounded.Public,
                     contentDescription = stringResource(R.string.search_grounding_label),
                     tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            if (researchModeEnabled) {
+                Icon(
+                    imageVector = Icons.Rounded.School,
+                    contentDescription = stringResource(R.string.research_mode_label),
+                    tint = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier.size(15.dp)
                 )
             }

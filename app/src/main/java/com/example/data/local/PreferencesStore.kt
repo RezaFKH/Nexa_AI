@@ -23,6 +23,7 @@ class PreferencesStore(private val context: Context) {
         val ACTIVE_MODEL_ID = stringPreferencesKey("active_model_id")
         val THINK_MODE = booleanPreferencesKey("think_mode")
         val SEARCH_GROUNDING = booleanPreferencesKey("search_grounding")
+        val RESEARCH_MODE = booleanPreferencesKey("research_mode")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val APP_LANGUAGE = stringPreferencesKey("app_language")
         val SKILLS_SEEDED = booleanPreferencesKey("skills_seeded")
@@ -34,6 +35,7 @@ class PreferencesStore(private val context: Context) {
     val activeModelId: Flow<String?> = context.dataStore.data.map { it[Keys.ACTIVE_MODEL_ID] }
     val thinkMode: Flow<Boolean> = context.dataStore.data.map { it[Keys.THINK_MODE] ?: false }
     val searchGrounding: Flow<Boolean> = context.dataStore.data.map { it[Keys.SEARCH_GROUNDING] ?: true }
+    val researchMode: Flow<Boolean> = context.dataStore.data.map { it[Keys.RESEARCH_MODE] ?: false }
     val themeMode: Flow<ThemeMode> = context.dataStore.data.map { prefs ->
         when (prefs[Keys.THEME_MODE]) {
             ThemeMode.LIGHT.name -> ThemeMode.LIGHT
@@ -71,6 +73,10 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun setSearchGrounding(enabled: Boolean) {
         context.dataStore.edit { it[Keys.SEARCH_GROUNDING] = enabled }
+    }
+
+    suspend fun setResearchMode(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.RESEARCH_MODE] = enabled }
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {

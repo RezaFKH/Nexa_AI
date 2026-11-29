@@ -19,6 +19,7 @@ import com.example.data.model.ProviderWithModels
 import com.example.data.remote.StreamEvent
 import com.example.data.repository.ChatRepository
 import com.example.util.AttachmentHelper
+import com.example.util.ContextWindowEstimator
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -45,12 +46,14 @@ data class ChatUiState(
     val providersWithModels: List<ProviderWithModels> = emptyList(),
     val conversations: List<ChatConversation> = emptyList(),
     val filteredConversations: List<ChatConversation> = emptyList(),
+    val matchedSnippets: Map<String, String> = emptyMap(),
     val activeConversationId: String? = null,
     val messages: List<ChatMessage> = emptyList(),
     val selectedProvider: AiProvider? = null,
     val selectedModel: AiModel? = null,
     val thinkModeEnabled: Boolean = false,
     val searchGroundingEnabled: Boolean = true,
+    val researchModeEnabled: Boolean = false,
     val composerText: String = "",
     val pendingAttachments: List<ChatAttachment> = emptyList(),
     val searchQuery: String = "",
@@ -60,7 +63,10 @@ data class ChatUiState(
     val skills: List<LlmSkill> = emptyList(),
     val activeSkill: LlmSkill? = null,
     val showSlashMenu: Boolean = false,
-    val matchingSlashSkills: List<LlmSkill> = emptyList()
+    val matchingSlashSkills: List<LlmSkill> = emptyList(),
+    val usedContextTokens: Int = 0,
+    val maxContextTokens: Int = 128_000,
+    val contextUsageFraction: Float = 0f
 )
 
 class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
@@ -89,9 +95,21 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
         if (id == null) flowOf(emptyList()) else repository.observeMessages(id)
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val searchedConversations = _searchQuery.flatMapLatest { q ->
+        repository.observeConversationsMatching(q)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val matchedMessageSnippets = _searchQuery.flatMapLatest { q ->
+        repository.observeMatchingMessageSnippets(q)
+    }
+
     val uiState: StateFlow<ChatUiState> = combine<Any?, ChatUiState>(
         repository.observeProvidersWithModels(),
         repository.observeConversations(),
+        searchedConversations,
+        matchedMessageSnippets,
         persistedMessages,
         _activeConversationId,
         _streamingMessage,
@@ -103,6 +121,7 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
         repository.preferencesStore.activeModelId,
         repository.preferencesStore.thinkMode,
         repository.preferencesStore.searchGrounding,
+        repository.preferencesStore.researchMode,
         repository.preferencesStore.backendEnabled,
         repository.preferencesStore.backendUrl,
         repository.observeSkills(),
@@ -113,23 +132,28 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
         @Suppress("UNCHECKED_CAST")
         val conversations = values[1] as List<ChatConversation>
         @Suppress("UNCHECKED_CAST")
-        val dbMessages = values[2] as List<ChatMessage>
-        val activeConvId = values[3] as String?
-        val streamingMsg = values[4] as ChatMessage?
-        val composer = values[5] as String
+        val filteredConvs = values[2] as List<ChatConversation>
         @Suppress("UNCHECKED_CAST")
-        val attachments = values[6] as List<ChatAttachment>
-        val query = values[7] as String
-        val generating = values[8] as Boolean
-        val prefProviderId = values[9] as String?
-        val prefModelId = values[10] as String?
-        val prefThink = values[11] as Boolean
-        val prefSearchGrounding = values[12] as Boolean
-        val backendEnabled = values[13] as Boolean
-        val backendUrl = values[14] as String
+        val snippets = values[3] as Map<String, String>
         @Suppress("UNCHECKED_CAST")
-        val skills = values[15] as List<LlmSkill>
-        val activeSkill = values[16] as LlmSkill?
+        val dbMessages = values[4] as List<ChatMessage>
+        val activeConvId = values[5] as String?
+        val streamingMsg = values[6] as ChatMessage?
+        val composer = values[7] as String
+        @Suppress("UNCHECKED_CAST")
+        val attachments = values[8] as List<ChatAttachment>
+        val query = values[9] as String
+        val generating = values[10] as Boolean
+        val prefProviderId = values[11] as String?
+        val prefModelId = values[12] as String?
+        val prefThink = values[13] as Boolean
+        val prefSearchGrounding = values[14] as Boolean
+        val prefResearchMode = values[15] as Boolean
+        val backendEnabled = values[16] as Boolean
+        val backendUrl = values[17] as String
+        @Suppress("UNCHECKED_CAST")
+        val skills = values[18] as List<LlmSkill>
+        val activeSkill = values[19] as LlmSkill?
 
         val activeConv = conversations.firstOrNull { it.id == activeConvId }
         val targetProviderId = activeConv?.providerId ?: prefProviderId
@@ -144,15 +168,6 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
             dbMessages.filterNot { it.id == streamingMsg.id } + streamingMsg
         } else {
             dbMessages
-        }
-
-        val filteredConvs = if (query.isBlank()) {
-            conversations
-        } else {
-            conversations.filter {
-                it.title.contains(query, ignoreCase = true) ||
-                    it.previewText.contains(query, ignoreCase = true)
-            }
         }
 
         val effectiveThink = (activeConv?.thinkModeEnabled ?: prefThink) &&
@@ -180,16 +195,26 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
             skills.firstOrNull { it.id == current.id } ?: current
         }
 
+        val contextUsage = ContextWindowEstimator.calculateUsage(
+            messages = combinedMessages,
+            draftText = composer,
+            pendingAttachments = attachments,
+            activeSkill = resolvedActiveSkill,
+            modelContextWindow = selectedModel?.contextWindow
+        )
+
         ChatUiState(
             providersWithModels = providers,
             conversations = conversations,
             filteredConversations = filteredConvs,
+            matchedSnippets = snippets,
             activeConversationId = activeConvId,
             messages = combinedMessages,
             selectedProvider = selectedPwm?.provider,
             selectedModel = selectedModel,
             thinkModeEnabled = effectiveThink,
             searchGroundingEnabled = effectiveSearch,
+            researchModeEnabled = prefResearchMode,
             composerText = composer,
             pendingAttachments = attachments,
             searchQuery = query,
@@ -199,7 +224,10 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
             skills = skills,
             activeSkill = resolvedActiveSkill,
             showSlashMenu = showSlash,
-            matchingSlashSkills = matchingSkills
+            matchingSlashSkills = matchingSkills,
+            usedContextTokens = contextUsage.usedTokens,
+            maxContextTokens = contextUsage.maxTokens,
+            contextUsageFraction = contextUsage.fraction
         )
     }.stateIn(
         scope = viewModelScope,
@@ -258,6 +286,7 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
         stopGeneration()
         _activeConversationId.value = conversationId
         _pendingAttachments.value = emptyList()
+        _activeSkill.value = null
     }
 
     fun selectProviderAndModel(providerId: String, model: AiModel) {
@@ -308,6 +337,13 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
         val next = !state.searchGroundingEnabled
         viewModelScope.launch {
             repository.preferencesStore.setSearchGrounding(next)
+        }
+    }
+
+    fun toggleResearchMode() {
+        val next = !uiState.value.researchModeEnabled
+        viewModelScope.launch {
+            repository.preferencesStore.setResearchMode(next)
         }
     }
 
@@ -432,6 +468,7 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
                 latestAttachments = attachments,
                 thinkMode = state.thinkModeEnabled,
                 searchGrounding = state.searchGroundingEnabled,
+                researchMode = state.researchModeEnabled,
                 systemPrompt = invokedSkill?.systemInstructions.orEmpty()
             )
         }
@@ -474,6 +511,7 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
                 latestAttachments = lastUser.attachments,
                 thinkMode = state.thinkModeEnabled,
                 searchGrounding = state.searchGroundingEnabled,
+                researchMode = state.researchModeEnabled,
                 systemPrompt = skillInstructions
             )
         }
@@ -488,6 +526,7 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
         latestAttachments: List<ChatAttachment>,
         thinkMode: Boolean,
         searchGrounding: Boolean,
+        researchMode: Boolean,
         systemPrompt: String = ""
     ) {
         val assistantId = UUID.randomUUID().toString()
@@ -506,11 +545,38 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
             modelId = model.displayName,
             providerName = provider.name,
             isStreaming = true,
-            isThinkingStreaming = thinkMode && model.supportsThinking,
+            isThinkingStreaming = !researchMode && thinkMode && model.supportsThinking,
+            isResearchSearching = researchMode,
             createdAt = createdAt
         )
 
+        var effectiveSystemPrompt = systemPrompt
         try {
+            if (researchMode && latestUserText.isNotBlank()) {
+                val researchContext = try {
+                    repository.searchAcademicResearch(latestUserText)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (researchContext != null) {
+                    researchContext.groundingSources.forEach { src -> accSources[src.url] = src }
+                    if (researchContext.promptBlock.isNotBlank()) {
+                        effectiveSystemPrompt = listOf(systemPrompt.trim(), researchContext.promptBlock)
+                            .filter { it.isNotBlank() }
+                            .joinToString("\n\n")
+                    }
+                }
+                _streamingMessage.update {
+                    it?.copy(
+                        groundingSources = accSources.values.toList(),
+                        isResearchSearching = false,
+                        isThinkingStreaming = thinkMode && model.supportsThinking
+                    )
+                }
+            }
+
             repository.streamAssistantResponse(
                 conversationId = conversationId,
                 provider = provider,
@@ -520,7 +586,7 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
                 latestAttachments = latestAttachments,
                 thinkMode = thinkMode,
                 searchGrounding = searchGrounding,
-                systemPrompt = systemPrompt
+                systemPrompt = effectiveSystemPrompt
             ).collect { event ->
                 when (event) {
                     is StreamEvent.ThinkingDelta -> {
@@ -528,7 +594,8 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
                         _streamingMessage.update {
                             it?.copy(
                                 thinkingContent = accThinking,
-                                isThinkingStreaming = true
+                                isThinkingStreaming = true,
+                                isResearchSearching = false
                             )
                         }
                     }
@@ -537,7 +604,8 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
                         _streamingMessage.update {
                             it?.copy(
                                 content = accContent,
-                                isThinkingStreaming = false
+                                isThinkingStreaming = false,
+                                isResearchSearching = false
                             )
                         }
                     }

@@ -3,12 +3,16 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,12 +21,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -38,26 +45,39 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -66,6 +86,8 @@ import com.example.data.model.ChatAttachment
 import com.example.data.model.LlmSkill
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.util.AttachmentHelper
+import com.example.util.ContextWindowEstimator
+import java.util.Locale
 
 @Composable
 fun ChatComposer(
@@ -75,11 +97,15 @@ fun ChatComposer(
     thinkModeEnabled: Boolean,
     supportsSearchGrounding: Boolean,
     searchGroundingEnabled: Boolean,
+    researchModeEnabled: Boolean = false,
     pendingAttachments: List<ChatAttachment>,
     isGenerating: Boolean,
     activeSkill: LlmSkill?,
     showSlashMenu: Boolean,
     matchingSlashSkills: List<LlmSkill>,
+    usedContextTokens: Int = 0,
+    maxContextTokens: Int = 128_000,
+    contextUsageFraction: Float = 0f,
     onTextChange: (String) -> Unit,
     onSelectSlashSkill: (LlmSkill) -> Unit,
     onClearActiveSkill: () -> Unit,
@@ -89,6 +115,7 @@ fun ChatComposer(
     onRemoveAttachment: (String) -> Unit,
     onToggleThinkMode: () -> Unit,
     onToggleSearchGrounding: () -> Unit,
+    onToggleResearchMode: () -> Unit = {},
     onSend: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier
@@ -143,6 +170,23 @@ fun ChatComposer(
             else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
         },
         label = "search_fg"
+    )
+
+    val researchBg by animateColorAsState(
+        targetValue = if (researchModeEnabled) MaterialTheme.colorScheme.secondaryContainer
+        else MaterialTheme.colorScheme.surfaceContainerHigh,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "research_bg"
+    )
+    val researchBorder by animateColorAsState(
+        targetValue = if (researchModeEnabled) MaterialTheme.colorScheme.secondary
+        else MaterialTheme.colorScheme.outlineVariant,
+        label = "research_border"
+    )
+    val researchFg by animateColorAsState(
+        targetValue = if (researchModeEnabled) MaterialTheme.colorScheme.secondary
+        else MaterialTheme.colorScheme.onSurfaceVariant,
+        label = "research_fg"
     )
 
     Column(
@@ -394,13 +438,52 @@ fun ChatComposer(
                             color = searchFg
                         )
                     }
+
+                    // Academic Research Chip (arXiv + Google Scholar)
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(researchBg)
+                            .border(1.dp, researchBorder, RoundedCornerShape(50))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleResearchMode()
+                            }
+                            .testTag("research_mode_toggle")
+                            .padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.School,
+                            contentDescription = stringResource(R.string.research_mode_label),
+                            tint = researchFg,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.research_mode_label),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = researchFg
+                        )
+                    }
                 }
 
-                // Send or Stop CTA
-                AnimatedContent(
-                    targetState = isGenerating,
-                    label = "send_stop_anim"
-                ) { generating ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ContextWindowCircle(
+                        usedTokens = usedContextTokens,
+                        maxTokens = maxContextTokens,
+                        fraction = contextUsageFraction,
+                        modelName = activeModelName
+                    )
+
+                    // Send or Stop CTA
+                    AnimatedContent(
+                        targetState = isGenerating,
+                        label = "send_stop_anim"
+                    ) { generating ->
                     if (generating) {
                         Box(
                             modifier = Modifier
@@ -456,6 +539,174 @@ fun ChatComposer(
                         }
                     }
                 }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContextWindowCircle(
+    usedTokens: Int,
+    maxTokens: Int,
+    fraction: Float,
+    modelName: String?
+) {
+    var showDetails by remember { mutableStateOf(false) }
+    val clamped = fraction.coerceIn(0f, 1f)
+    val animatedFraction by animateFloatAsState(
+        targetValue = clamped,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "context_circle_fraction"
+    )
+    val gaugeColor by animateColorAsState(
+        targetValue = when {
+            clamped >= 0.85f -> MaterialTheme.colorScheme.error
+            clamped >= 0.65f -> MaterialTheme.colorScheme.tertiary
+            else -> MaterialTheme.colorScheme.primary
+        },
+        animationSpec = tween(durationMillis = 280),
+        label = "context_circle_color"
+    )
+    val trackColor = MaterialTheme.colorScheme.outlineVariant
+    val innerBgColor = MaterialTheme.colorScheme.surfaceContainerHigh
+
+    val formattedUsed = ContextWindowEstimator.formatTokenCount(usedTokens)
+    val formattedMax = ContextWindowEstimator.formatTokenCount(maxTokens)
+    val percentValue = (clamped * 100f)
+    val percentLabel = if (percentValue > 0f && percentValue < 1f) {
+        String.format(Locale.US, "%.1f", percentValue)
+    } else {
+        "${percentValue.toInt()}"
+    }
+    val accessibilityDesc = stringResource(R.string.context_window_desc, formattedUsed, formattedMax)
+
+    Box(contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .clip(CircleShape)
+                .clickable(
+                    role = Role.Button,
+                    onClick = { showDetails = true }
+                )
+                .semantics { contentDescription = accessibilityDesc }
+                .testTag("context_window_indicator"),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.size(24.dp)) {
+                val strokePx = 2.8.dp.toPx()
+                val inset = strokePx / 2f
+                val arcSize = Size(size.width - strokePx, size.height - strokePx)
+                val topLeft = Offset(inset, inset)
+
+                // Soft inner circle backdrop
+                drawCircle(
+                    color = innerBgColor,
+                    radius = (size.minDimension / 2f) - strokePx
+                )
+
+                // Subtle capacity tint inside the circle proportional to fill
+                if (usedTokens > 0) {
+                    val innerFraction = animatedFraction.coerceAtLeast(0.08f)
+                    drawCircle(
+                        color = gaugeColor.copy(alpha = 0.14f + 0.24f * innerFraction),
+                        radius = ((size.minDimension / 2f) - strokePx) * innerFraction.coerceIn(0.28f, 1f)
+                    )
+                }
+
+                // Full capacity track circle
+                drawArc(
+                    color = trackColor,
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                )
+
+                // Used context window sweep arc
+                val sweep = if (usedTokens > 0) {
+                    (360f * animatedFraction).coerceAtLeast(10f)
+                } else {
+                    0f
+                }
+                if (sweep > 0f) {
+                    drawArc(
+                        color = gaugeColor,
+                        startAngle = -90f,
+                        sweepAngle = sweep,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                    )
+                }
+            }
+        }
+
+        DropdownMenu(
+            expanded = showDetails,
+            onDismissRequest = { showDetails = false }
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(gaugeColor)
+                    )
+                    Text(
+                        text = stringResource(R.string.context_window_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                if (!modelName.isNullOrBlank()) {
+                    Text(
+                        text = modelName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .width(210.dp)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(
+                                fraction = if (usedTokens > 0) animatedFraction.coerceAtLeast(0.03f) else 0f
+                            )
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(50))
+                            .background(gaugeColor)
+                    )
+                }
+                Text(
+                    text = stringResource(
+                        R.string.context_window_usage_detail,
+                        formattedUsed,
+                        formattedMax,
+                        percentLabel
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
             }
         }
     }

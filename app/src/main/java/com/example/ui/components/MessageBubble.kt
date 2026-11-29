@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -186,6 +187,35 @@ fun MessageBubble(
                 }
             }
 
+            // Academic Research Searching Pill
+            if (message.isResearchSearching) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f))
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f),
+                            RoundedCornerShape(12.dp)
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.School,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.research_searching_status),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+            }
+
             // Think Mode Accordion
             if (message.thinkingContent.isNotBlank() || message.isThinkingStreaming) {
                 ThinkingAccordion(
@@ -200,7 +230,7 @@ fun MessageBubble(
                     markdown = message.content,
                     modifier = Modifier.fillMaxWidth()
                 )
-            } else if (message.isStreaming && !message.isThinkingStreaming) {
+            } else if (message.isStreaming && !message.isThinkingStreaming && !message.isResearchSearching) {
                 StreamingDots()
             }
 

@@ -20,13 +20,16 @@ import com.example.data.model.LlmSkill
 import com.example.data.model.MessageRole
 import com.example.data.model.ProviderType
 import com.example.data.model.ProviderWithModels
+import com.example.data.remote.AcademicResearchClient
 import com.example.data.remote.BackendApiClient
 import com.example.data.remote.LlmGateway
+import com.example.data.remote.ResearchContext
 import com.example.data.remote.StreamEvent
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import java.util.UUID
 
@@ -37,6 +40,7 @@ class ChatRepository(
     private val skillDao: SkillDao,
     val preferencesStore: PreferencesStore,
     private val llmGateway: LlmGateway,
+    private val academicResearchClient: AcademicResearchClient,
     private val backendApiClient: BackendApiClient,
     private val moshi: Moshi
 ) {
@@ -96,6 +100,61 @@ class ChatRepository(
                 )
             }
         }
+
+    fun observeConversationsMatching(query: String): Flow<List<ChatConversation>> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return observeConversations()
+        val escaped = escapeSqlLike(trimmed)
+        return conversationDao.searchConversations(escaped).map { list ->
+            list.map { c ->
+                ChatConversation(
+                    id = c.id,
+                    title = c.title,
+                    providerId = c.providerId,
+                    modelId = c.modelId,
+                    thinkModeEnabled = c.thinkModeEnabled,
+                    isPinned = c.isPinned,
+                    createdAt = c.createdAt,
+                    updatedAt = c.updatedAt,
+                    previewText = c.previewText
+                )
+            }
+        }
+    }
+
+    fun observeMatchingMessageSnippets(query: String): Flow<Map<String, String>> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return flowOf(emptyMap())
+        val escaped = escapeSqlLike(trimmed)
+        return messageDao.observeMatchingSnippets(escaped).map { rows ->
+            val result = linkedMapOf<String, String>()
+            for (row in rows) {
+                if (!result.containsKey(row.conversationId)) {
+                    result[row.conversationId] = extractMatchSnippet(row.content, trimmed)
+                }
+            }
+            result
+        }
+    }
+
+    suspend fun searchAcademicResearch(query: String): ResearchContext =
+        academicResearchClient.search(query)
+
+    private fun escapeSqlLike(raw: String): String =
+        raw.replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+
+    private fun extractMatchSnippet(content: String, query: String): String {
+        val singleLine = content.replace(Regex("\\s+"), " ").trim()
+        val idx = singleLine.indexOf(query, ignoreCase = true)
+        if (idx < 0) return singleLine.take(90)
+        val start = (idx - 28).coerceAtLeast(0)
+        val end = (idx + query.length + 52).coerceAtMost(singleLine.length)
+        val prefix = if (start > 0) "…" else ""
+        val suffix = if (end < singleLine.length) "…" else ""
+        return prefix + singleLine.substring(start, end) + suffix
+    }
 
     fun observeMessages(conversationId: String): Flow<List<ChatMessage>> =
         messageDao.observeMessages(conversationId).map { list ->

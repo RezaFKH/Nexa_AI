@@ -55,6 +55,20 @@ interface ConversationDao {
     @Query("SELECT * FROM conversations ORDER BY isPinned DESC, updatedAt DESC")
     fun observeConversations(): Flow<List<ConversationEntity>>
 
+    @Query(
+        """
+        SELECT DISTINCT c.* FROM conversations c
+        LEFT JOIN messages m ON c.id = m.conversationId
+        WHERE c.title LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+           OR c.previewText LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+           OR m.content LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+           OR m.thinkingContent LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+           OR m.skillCommand LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+        ORDER BY c.isPinned DESC, c.updatedAt DESC
+        """
+    )
+    fun searchConversations(escapedQuery: String): Flow<List<ConversationEntity>>
+
     @Query("SELECT * FROM conversations WHERE id = :id LIMIT 1")
     suspend fun getConversation(id: String): ConversationEntity?
 
@@ -77,10 +91,24 @@ interface ConversationDao {
     suspend fun deleteConversation(id: String)
 }
 
+data class ConversationMatchSnippet(
+    val conversationId: String,
+    val content: String
+)
+
 @Dao
 interface MessageDao {
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY createdAt ASC")
     fun observeMessages(conversationId: String): Flow<List<MessageEntity>>
+
+    @Query(
+        """
+        SELECT conversationId, content FROM messages
+        WHERE content LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+        ORDER BY createdAt DESC
+        """
+    )
+    fun observeMatchingSnippets(escapedQuery: String): Flow<List<ConversationMatchSnippet>>
 
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY createdAt ASC")
     suspend fun getMessagesOnce(conversationId: String): List<MessageEntity>

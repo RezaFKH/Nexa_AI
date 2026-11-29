@@ -5,14 +5,17 @@
     <string name="nav_providers">کلیدهای API و مدل‌ها</string>
     <string name="nav_skills">مهارت‌های LLM</string>
     <string name="nav_settings">بک‌اند و تنظیمات</string>
-    <string name="search_chats_hint">جستجو در گفتگوها…</string>
+    <string name="search_chats_hint">جستجو در پیام‌ها و گفتگوها…</string>
+    <string name="clear_search_desc">پاک کردن جستجو</string>
     <string name="composer_placeholder">پیام به \u2066%1$s\u2069… (برای مهارت / بزنید)</string>
     <string name="composer_placeholder_no_model">برای شروع گفتگو یک کلید API اضافه کنید</string>
     <string name="think_mode_label">تفکر</string>
     <string name="think_mode_unsupported">مدل انتخاب‌شده از حالت تفکر پشتیبانی نمی‌کند. یک مدل استدلالگر انتخاب کنید.</string>
     <string name="search_grounding_label">جستجوی وب</string>
     <string name="search_grounding_unsupported">جستجوی گوگل برای مدل‌های Gemini (مانند gemini-4-hydrogen) در دسترس است.</string>
-    <string name="search_sources_title">منابع جستجوی گوگل</string>
+    <string name="research_mode_label">پژوهش</string>
+    <string name="research_searching_status">در حال جستجو در arXiv و Google Scholar…</string>
+    <string name="search_sources_title">منابع و استنادات</string>
     <string name="thought_process_title">فرآیند تفکر</string>
     <string name="thinking_in_progress">در حال تفکر عمیق…</string>
     <string name="collapse_thoughts">بستن فرآیند تفکر</string>
@@ -111,4 +114,12 @@
     <string name="regenerate_action">تولید مجدد</string>
     <string name="error_select_model_first">لطفاً ابتدا یک کلید API اضافه کرده و مدلی انتخاب کنید.</string>
     <string name="error_attach_file">افزودن فایل ناموفق بود</string>
+    <string name="previous_chats_header">گفتگوهای پیشین</string>
+    <string name="time_just_now">هم‌اکنون</string>
+    <string name="time_minutes_ago">%1$d دقیقه پیش</string>
+    <string name="time_hours_ago">%1$d ساعت پیش</string>
+    <string name="time_days_ago">%1$d روز پیش</string>
+    <string name="context_window_title">پنجره متن (Context)</string>
+    <string name="context_window_desc">حجم استفاده شده از پنجره متن: %1$s از %2$s توکن</string>
+    <string name="context_window_usage_detail">\u2066%1$s / %2$s\u2069 توکن (\u2066%3$s%%\u2069)</string>
 </resources>

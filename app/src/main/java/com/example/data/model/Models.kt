@@ -77,6 +77,7 @@ data class ChatMessage(
     val groundingSources: List<GroundingSource> = emptyList(),
     val isStreaming: Boolean = false,
     val isThinkingStreaming: Boolean = false,
+    val isResearchSearching: Boolean = false,
     val errorMessage: String? = null,
     val createdAt: Long = System.currentTimeMillis()
 )

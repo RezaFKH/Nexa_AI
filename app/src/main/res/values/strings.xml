@@ -5,14 +5,17 @@
     <string name="nav_providers">API Keys &amp; Models</string>
     <string name="nav_skills">LLM Skills</string>
     <string name="nav_settings">Backend &amp; Settings</string>
-    <string name="search_chats_hint">Search conversations…</string>
+    <string name="search_chats_hint">Search messages &amp; chats…</string>
+    <string name="clear_search_desc">Clear search</string>
     <string name="composer_placeholder">Message %1$s… (type / for skills)</string>
     <string name="composer_placeholder_no_model">Add an API key to start chatting</string>
     <string name="think_mode_label">Think</string>
     <string name="think_mode_unsupported">Current model doesn\'t support Think mode. Switch to a reasoning model.</string>
     <string name="search_grounding_label">Search</string>
     <string name="search_grounding_unsupported">Google Search Grounding is available with Gemini models (such as gemini-4-hydrogen).</string>
-    <string name="search_sources_title">Google Search Sources</string>
+    <string name="research_mode_label">Research</string>
+    <string name="research_searching_status">Searching arXiv &amp; Google Scholar…</string>
+    <string name="search_sources_title">Sources &amp; Citations</string>
     <string name="thought_process_title">Thought Process</string>
     <string name="thinking_in_progress">Thinking deeply…</string>
     <string name="collapse_thoughts">Collapse thoughts</string>
@@ -111,4 +114,12 @@
     <string name="regenerate_action">Regenerate</string>
     <string name="error_select_model_first">Please add an API key and select a model first.</string>
     <string name="error_attach_file">Failed to attach file</string>
+    <string name="previous_chats_header">Previous Chats</string>
+    <string name="time_just_now">Just now</string>
+    <string name="time_minutes_ago">%1$dm ago</string>
+    <string name="time_hours_ago">%1$dh ago</string>
+    <string name="time_days_ago">%1$dd ago</string>
+    <string name="context_window_title">Context Window</string>
+    <string name="context_window_desc">Context window used: %1$s of %2$s tokens</string>
+    <string name="context_window_usage_detail">%1$s / %2$s tokens (%3$s%%)</string>
 </resources>
