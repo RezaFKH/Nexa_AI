@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag (e.g. v1.0.0)'
+        description: 'Release tag (e.g. v1.0.2)'
         required: false
         default: ''
 
@@ -22,12 +22,26 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses & install SDK 36.1
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          mkdir -p "$SDK_ROOT/licenses"
+          set +o pipefail
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+          sdkmanager "platform-tools" "platforms;android-36.1" "build-tools;36.0.0" || true
 
       - name: Set up Node.js 20
         uses: actions/setup-node@v4
@@ -38,6 +52,7 @@ jobs:
         run: |
           node --check backend/src/server.js
           node --check backend/src/db.js
+          node --check backend/src/crypto.js
           node --check backend/src/providerClient.js
           node --check backend/src/routes/providers.js
           node --check backend/src/routes/chats.js
@@ -48,14 +63,25 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Decode debug keystore
+      - name: Prepare debug keystore
         run: |
           if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
+          fi
+          if [ ! -s debug.keystore ]; then
+            rm -f debug.keystore
+            keytool -genkeypair -v -keystore debug.keystore \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US"
           fi
 
       - name: Run unit tests
-        run: gradle :app:testDebugUnitTest --tests com.example.AetherChatUnitTest --tests com.example.ExampleUnitTest --no-daemon
+        run: |
+          gradle :app:testDebugUnitTest \
+            --tests com.example.AetherChatUnitTest \
+            --tests com.example.ExampleUnitTest \
+            --no-daemon --max-workers=2 \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
 
       - name: Determine release version & build APK
         id: build_apk
@@ -65,9 +91,15 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag_name }}"
+            TAG="$(printf '%s' "${{ inputs.tag_name }}" | xargs)"
             if [ -z "$TAG" ]; then
-              TAG="v1.0.${{ github.run_number }}"
+              git fetch --tags --quiet || true
+              PATCH="${{ github.run_number }}"
+              TAG="v1.0.${PATCH}"
+              while git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; do
+                PATCH=$((PATCH + 1))
+                TAG="v1.0.${PATCH}"
+              done
             fi
           else
             TAG="${GITHUB_REF_NAME}"
@@ -76,14 +108,18 @@ jobs:
 
           mkdir -p release-artifacts
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "${{ github.workspace }}/my-upload-key.jks"
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "${{ github.workspace }}/my-upload-key.jks"
             export KEYSTORE_PATH="${{ github.workspace }}/my-upload-key.jks"
-            gradle :app:assembleRelease :app:bundleRelease --no-daemon
+            gradle :app:assembleRelease :app:bundleRelease \
+              --no-daemon --max-workers=2 \
+              -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
             cp app/build/outputs/apk/release/*.apk "release-artifacts/AetherChat-${TAG}-release.apk"
             cp app/build/outputs/bundle/release/*.aab "release-artifacts/AetherChat-${TAG}.aab"
             echo "build_mode=signed-release" >> "$GITHUB_OUTPUT"
           else
-            gradle :app:assembleDebug --no-daemon
+            gradle :app:assembleDebug \
+              --no-daemon --max-workers=2 \
+              -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
             cp app/build/outputs/apk/debug/*.apk "release-artifacts/AetherChat-${TAG}.apk"
             echo "build_mode=debug-signed" >> "$GITHUB_OUTPUT"
           fi
@@ -92,6 +128,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.build_apk.outputs.tag_name }}
+          target_commitish: ${{ github.sha }}
           name: AetherChat ${{ steps.build_apk.outputs.tag_name }}
           generate_release_notes: true
           files: release-artifacts/*
