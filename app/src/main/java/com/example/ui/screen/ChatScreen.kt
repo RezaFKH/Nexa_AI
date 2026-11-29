@@ -1,5 +1,6 @@
 package com.example.ui.screen
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -131,6 +132,10 @@ fun ChatScreen(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isExpanded = maxWidth >= 840.dp
 
+        BackHandler(enabled = !isExpanded && drawerState.isOpen) {
+            scope.launch { drawerState.close() }
+        }
+
         val drawerContent: @Composable () -> Unit = {
             ChatDrawerContent(
                 conversations = state.filteredConversations,
@@ -256,7 +261,11 @@ private fun ChatWorkspace(
 ) {
     val listState = rememberLazyListState()
 
-    LaunchedEffect(state.messages.size, state.messages.lastOrNull()?.content?.length) {
+    LaunchedEffect(
+        state.messages.size,
+        state.messages.lastOrNull()?.content?.length,
+        state.messages.lastOrNull()?.thinkingContent?.length
+    ) {
         if (state.messages.isNotEmpty()) {
             listState.animateScrollToItem(state.messages.lastIndex)
         }
@@ -560,7 +569,7 @@ private fun ChatWelcomeCanvas(
                 }
                 Text(
                     text = if (hasModel) {
-                        "$modelName ($providerName)${if (supportsThinking) " • ${stringResource(R.string.think_mode_label)}" else ""}"
+                        "\u2066$modelName ($providerName)\u2069${if (supportsThinking) " • ${stringResource(R.string.think_mode_label)}" else ""}"
                     } else {
                         stringResource(R.string.composer_placeholder_no_model)
                     },

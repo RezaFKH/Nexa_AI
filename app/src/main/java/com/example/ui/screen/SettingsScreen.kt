@@ -1,6 +1,5 @@
 package com.example.ui.screen
 
-import android.app.Activity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,6 +33,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -53,6 +53,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
@@ -61,6 +62,7 @@ import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.ThemeMode
 import com.example.ui.viewmodel.SettingsStatus
 import com.example.ui.viewmodel.SettingsViewModel
+import com.example.util.LocaleHelper
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -161,7 +163,7 @@ fun SettingsScreen(
                                     .clickable {
                                         if (!selected) {
                                             viewModel.setAppLanguage(lang)
-                                            (context as? Activity)?.recreate()
+                                            LocaleHelper.applyLanguage(context, lang)
                                         }
                                     }
                                     .testTag("language_${lang.name.lowercase(Locale.ROOT)}")
@@ -241,6 +243,7 @@ fun SettingsScreen(
                         label = { Text(stringResource(R.string.backend_url_label)) },
                         placeholder = { Text("http://10.0.2.2:3000") },
                         singleLine = true,
+                        textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()

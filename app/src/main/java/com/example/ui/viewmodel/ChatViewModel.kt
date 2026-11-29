@@ -20,6 +20,7 @@ import com.example.data.remote.StreamEvent
 import com.example.data.repository.ChatRepository
 import com.example.util.AttachmentHelper
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -32,6 +33,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 sealed class ChatToast {
@@ -571,7 +573,9 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
                 createdAt = createdAt
             )
             if (accContent.isNotEmpty() || accThinking.isNotEmpty() || accSources.isNotEmpty() || errorMsg != null) {
-                repository.saveMessage(finalMsg)
+                withContext(NonCancellable) {
+                    repository.saveMessage(finalMsg)
+                }
             }
             _streamingMessage.value = null
             _isGenerating.value = false

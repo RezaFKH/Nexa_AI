@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,6 +27,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -44,6 +46,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -68,6 +71,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -84,7 +88,17 @@ fun ProvidersScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
-    var showAddSheet by remember { mutableStateOf(state.providers.isEmpty()) }
+    var showAddSheet by rememberSaveable { mutableStateOf(false) }
+    var checkedInitialEmpty by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(state.isLoaded, state.providers.isEmpty()) {
+        if (state.isLoaded && !checkedInitialEmpty) {
+            checkedInitialEmpty = true
+            if (state.providers.isEmpty()) {
+                showAddSheet = true
+            }
+        }
+    }
 
     LaunchedEffect(state.errorMessage, state.successMessage) {
         val msg = state.errorMessage ?: state.successMessage
@@ -376,6 +390,9 @@ private fun AddProviderBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -448,6 +465,7 @@ private fun AddProviderBottomSheet(
                 onValueChange = { baseUrl = it },
                 label = { Text(stringResource(R.string.api_base_url_input)) },
                 singleLine = true,
+                textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -459,6 +477,7 @@ private fun AddProviderBottomSheet(
                 onValueChange = { apiKey = it },
                 label = { Text(stringResource(R.string.api_key_with_hint, selectedType.keyHint)) },
                 singleLine = true,
+                textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
                 visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
                     IconButton(onClick = { showKey = !showKey }) {

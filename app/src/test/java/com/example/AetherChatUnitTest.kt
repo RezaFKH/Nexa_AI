@@ -75,7 +75,9 @@ class AetherChatUnitTest {
         )
         assertEquals("code_review", skill.commandName)
         assertEquals("fa", LocaleHelper.resolveLocale(AppLanguage.PERSIAN).language)
+        assertEquals("en", LocaleHelper.resolveLocale(AppLanguage.ENGLISH).language)
         assertTrue(LocaleHelper.isPersian(AppLanguage.PERSIAN))
         assertFalse(LocaleHelper.isPersian(AppLanguage.ENGLISH))
+        assertFalse(LocaleHelper.isPersian(AppLanguage.SYSTEM))
     }
 }

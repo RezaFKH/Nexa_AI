@@ -45,7 +45,8 @@ class PreferencesStore(private val context: Context) {
         when (prefs[Keys.APP_LANGUAGE]) {
             AppLanguage.PERSIAN.name -> AppLanguage.PERSIAN
             AppLanguage.ENGLISH.name -> AppLanguage.ENGLISH
-            else -> LocaleHelper.getSavedLanguage(context)
+            AppLanguage.SYSTEM.name -> AppLanguage.SYSTEM
+            else -> LocaleHelper.getEffectiveLanguage(context)
         }
     }
     val skillsSeeded: Flow<Boolean> = context.dataStore.data.map { it[Keys.SKILLS_SEEDED] ?: false }

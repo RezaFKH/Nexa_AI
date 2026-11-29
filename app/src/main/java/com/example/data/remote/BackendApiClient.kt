@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -319,7 +320,7 @@ class BackendApiClient(private val okHttpClient: OkHttpClient) {
         }
 
         awaitClose { call.cancel() }
-    }
+    }.flowOn(Dispatchers.IO)
 
     suspend fun fetchSkills(baseUrl: String): Result<List<LlmSkill>> = withContext(Dispatchers.IO) {
         runCatching {

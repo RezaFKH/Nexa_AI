@@ -9,6 +9,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
@@ -38,18 +39,18 @@ object Routes {
 
 class MainActivity : ComponentActivity() {
     override fun attachBaseContext(newBase: Context) {
-        super.attachBaseContext(LocaleHelper.wrapContext(newBase))
+        super.attachBaseContext(newBase)
+        LocaleHelper.createOverrideConfiguration(newBase)?.let { overrideConfig ->
+            applyOverrideConfiguration(overrideConfig)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val initialLanguage = LocaleHelper.getSavedLanguage(this)
+        val initialLanguage = LocaleHelper.getEffectiveLanguage(this)
         val isPersian = LocaleHelper.isPersian(initialLanguage, resources.configuration)
-        window.decorView.layoutDirection =
-            if (isPersian) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-
         val container = (application as AetherChatApp).container
 
         setContent {
@@ -57,6 +58,11 @@ class MainActivity : ComponentActivity() {
                 .collectAsStateWithLifecycle(initialValue = ThemeMode.DARK)
 
             val layoutDirection = if (isPersian) LayoutDirection.Rtl else LayoutDirection.Ltr
+
+            SideEffect {
+                window.decorView.layoutDirection =
+                    if (isPersian) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+            }
 
             CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
                 AetherChatTheme(themeMode = themeMode, isPersian = isPersian) {

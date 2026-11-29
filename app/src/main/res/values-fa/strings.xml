@@ -6,7 +6,7 @@
     <string name="nav_skills">مهارت‌های LLM</string>
     <string name="nav_settings">بک‌اند و تنظیمات</string>
     <string name="search_chats_hint">جستجو در گفتگوها…</string>
-    <string name="composer_placeholder">پیام به %1$s… (برای مهارت / بزنید)</string>
+    <string name="composer_placeholder">پیام به \u2066%1$s\u2069… (برای مهارت / بزنید)</string>
     <string name="composer_placeholder_no_model">برای شروع گفتگو یک کلید API اضافه کنید</string>
     <string name="think_mode_label">تفکر</string>
     <string name="think_mode_unsupported">مدل انتخاب‌شده از حالت تفکر پشتیبانی نمی‌کند. یک مدل استدلالگر انتخاب کنید.</string>
@@ -72,7 +72,7 @@
     <string name="edit_skill_title">ویرایش مهارت LLM</string>
     <string name="new_skill_title">ساخت مهارت LLM جدید</string>
     <string name="skill_command_label">نام دستور (استفاده با /Skill_name)</string>
-    <string name="skill_trigger_preview">دستور فعال‌سازی: /%1$s</string>
+    <string name="skill_trigger_preview">دستور فعال‌سازی: \u2066/%1$s\u2069</string>
     <string name="skill_title_label">عنوان مهارت</string>
     <string name="skill_desc_label">توضیح کوتاه</string>
     <string name="skill_instructions_label">دستورالعمل و پرامپت مهارت برای مدل</string>
@@ -84,7 +84,7 @@
     <string name="no_matching_skills">مهارتی با این نام یافت نشد</string>
     <string name="add_api_key_fab">افزودن کلید API</string>
     <string name="api_keys_short">کلیدهای API</string>
-    <string name="api_key_with_hint">کلید API (%1$s)</string>
+    <string name="api_key_with_hint">کلید API (\u2066%1$s\u2069)</string>
     <string name="toggle_key_visibility_desc">نمایش یا مخفی کردن کلید API</string>
     <string name="refresh_models_desc">به‌روزرسانی مدل‌ها</string>
     <string name="delete_provider_desc">حذف سرویس‌دهنده</string>
@@ -92,8 +92,8 @@
     <string name="models_discovered_summary">%1$d مدل دریافت شد • %2$d مدل با تفکر</string>
     <string name="vision_label">بینایی</string>
     <string name="selected_model_desc">مدل انتخاب‌شده</string>
-    <string name="ctx_m">%1$dM متن</string>
-    <string name="ctx_k">%1$dK متن</string>
+    <string name="ctx_m">\u2066%1$dM\u2069 متن</string>
+    <string name="ctx_k">\u2066%1$dK\u2069 متن</string>
     <string name="ctx_raw">%1$d توکن</string>
     <string name="no_providers_title">سرویس‌دهنده‌ای تنظیم نشده است</string>
     <string name="no_providers_desc">کلید API سرویس‌های Google Gemini، OpenAI، Anthropic، OpenRouter، Groq، DeepSeek یا سازگار با OpenAI را برای دریافت خودکار مدل‌ها وارد کنید.</string>

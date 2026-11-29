@@ -229,9 +229,14 @@ fun ChatComposer(
                             tint = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.size(14.dp)
                         )
+                        val isAsciiCmd = skill.commandName.all { it.code in 0..127 }
                         Text(
                             text = "/${skill.commandName}",
-                            style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
+                            style = if (isAsciiCmd) {
+                                MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily)
+                            } else {
+                                MaterialTheme.typography.labelLarge
+                            },
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                         Text(
@@ -508,9 +513,14 @@ private fun SlashSkillPopup(
                                 .background(MaterialTheme.colorScheme.primaryContainer)
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
+                            val isAsciiCmd = skill.commandName.all { it.code in 0..127 }
                             Text(
                                 text = "/${skill.commandName}",
-                                style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
+                                style = if (isAsciiCmd) {
+                                    MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily)
+                                } else {
+                                    MaterialTheme.typography.labelLarge
+                                },
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }

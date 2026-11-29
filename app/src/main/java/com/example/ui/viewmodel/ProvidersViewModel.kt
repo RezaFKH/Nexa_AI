@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 
 data class ProvidersUiState(
     val providers: List<ProviderWithModels> = emptyList(),
+    val isLoaded: Boolean = false,
     val isVerifying: Boolean = false,
     val refreshingProviderId: String? = null,
     val errorMessage: String? = null,
@@ -38,6 +39,7 @@ class ProvidersViewModel(private val repository: ChatRepository) : ViewModel() {
     ) { providers, verifying, refreshing, error, success ->
         ProvidersUiState(
             providers = providers,
+            isLoaded = true,
             isVerifying = verifying,
             refreshingProviderId = refreshing,
             errorMessage = error,

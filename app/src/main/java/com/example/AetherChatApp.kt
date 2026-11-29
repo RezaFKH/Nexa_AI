@@ -1,14 +1,12 @@
 package com.example
 
 import android.app.Application
-import android.content.Context
 import androidx.room.Room
 import com.example.data.local.AetherDatabase
 import com.example.data.local.PreferencesStore
 import com.example.data.remote.BackendApiClient
 import com.example.data.remote.LlmGateway
 import com.example.data.repository.ChatRepository
-import com.example.util.LocaleHelper
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.OkHttpClient
@@ -52,10 +50,6 @@ class AppContainer(application: Application) {
 class AetherChatApp : Application() {
     lateinit var container: AppContainer
         private set
-
-    override fun attachBaseContext(base: Context) {
-        super.attachBaseContext(LocaleHelper.wrapContext(base))
-    }
 
     override fun onCreate() {
         super.onCreate()
