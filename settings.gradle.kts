@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "AetherChat"
+rootProject.name = "Nexa AI"
 
 include(":app")

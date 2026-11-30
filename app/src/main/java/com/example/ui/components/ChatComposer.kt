@@ -110,7 +110,6 @@ fun ChatComposer(
     onSelectSlashSkill: (LlmSkill) -> Unit,
     onClearActiveSkill: () -> Unit,
     onOpenSkills: () -> Unit,
-    onPickMedia: () -> Unit,
     onPickFile: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onToggleThinkMode: () -> Unit,
@@ -353,19 +352,7 @@ fun ChatComposer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    IconButton(
-                        onClick = onPickMedia,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("attach_media_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Image,
-                            contentDescription = stringResource(R.string.attach_media),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
+
 
                     IconButton(
                         onClick = onPickFile,
@@ -381,89 +368,71 @@ fun ChatComposer(
                         )
                     }
 
-                    // Think Mode Chip
-                    Row(
+                    // Think Mode Icon Button
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
+                            .size(40.dp)
+                            .clip(CircleShape)
                             .background(thinkBg)
-                            .border(1.dp, thinkBorder, RoundedCornerShape(50))
+                            .border(1.dp, thinkBorder, CircleShape)
                             .alpha(if (supportsThinking) 1f else 0.65f)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onToggleThinkMode()
                             }
-                            .testTag("think_mode_toggle")
-                            .padding(horizontal = 11.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            .testTag("think_mode_toggle"),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Psychology,
                             contentDescription = stringResource(R.string.think_mode_label),
                             tint = thinkFg,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = stringResource(R.string.think_mode_label),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = thinkFg
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
-                    // Google Search Grounding Chip
-                    Row(
+                    // Google Search Grounding Icon Button
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
+                            .size(40.dp)
+                            .clip(CircleShape)
                             .background(searchBg)
-                            .border(1.dp, searchBorder, RoundedCornerShape(50))
+                            .border(1.dp, searchBorder, CircleShape)
                             .alpha(if (supportsSearchGrounding) 1f else 0.65f)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onToggleSearchGrounding()
                             }
-                            .testTag("search_grounding_toggle")
-                            .padding(horizontal = 11.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            .testTag("search_grounding_toggle"),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Public,
                             contentDescription = stringResource(R.string.search_grounding_label),
                             tint = searchFg,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = stringResource(R.string.search_grounding_label),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = searchFg
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
-                    // Academic Research Chip (arXiv + Google Scholar)
-                    Row(
+                    // Academic Research Icon Button (arXiv + Google Scholar)
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
+                            .size(40.dp)
+                            .clip(CircleShape)
                             .background(researchBg)
-                            .border(1.dp, researchBorder, RoundedCornerShape(50))
+                            .border(1.dp, researchBorder, CircleShape)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onToggleResearchMode()
                             }
-                            .testTag("research_mode_toggle")
-                            .padding(horizontal = 11.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            .testTag("research_mode_toggle"),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.School,
                             contentDescription = stringResource(R.string.research_mode_label),
                             tint = researchFg,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = stringResource(R.string.research_mode_label),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = researchFg
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }

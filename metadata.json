@@ -1,5 +1,5 @@
 {
-  "name": "AetherChat",
+  "name": "Nexa AI",
   "description": "Full-stack multi-provider AI chat client with Jetpack Compose, Node.js, and PostgreSQL supporting user-provided API keys, live model discovery, multimodal attachments, Think mode, and persistent chat history.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

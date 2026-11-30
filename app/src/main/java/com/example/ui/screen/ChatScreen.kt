@@ -126,12 +126,6 @@ fun ChatScreen(
         }
     }
 
-    val mediaPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5)
-    ) { uris ->
-        viewModel.addAttachments(context, uris)
-    }
-
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -212,14 +206,10 @@ fun ChatScreen(
                 onSelectSlashSkill = viewModel::selectSlashSkill,
                 onClearActiveSkill = viewModel::clearActiveSkill,
                 onOpenSkills = onOpenSkills,
-                onPickMedia = {
-                    mediaPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                },
                 onPickFile = {
                     filePickerLauncher.launch(
                         arrayOf(
+                            "image/*",
                             "application/pdf",
                             "text/*",
                             "application/json",
@@ -300,7 +290,6 @@ private fun ChatWorkspace(
     onSelectSlashSkill: (LlmSkill) -> Unit,
     onClearActiveSkill: () -> Unit,
     onOpenSkills: () -> Unit,
-    onPickMedia: () -> Unit,
     onPickFile: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onToggleThinkMode: () -> Unit,
@@ -368,7 +357,6 @@ private fun ChatWorkspace(
                     onSelectSlashSkill = onSelectSlashSkill,
                     onClearActiveSkill = onClearActiveSkill,
                     onOpenSkills = onOpenSkills,
-                    onPickMedia = onPickMedia,
                     onPickFile = onPickFile,
                     onRemoveAttachment = onRemoveAttachment,
                     onToggleThinkMode = onToggleThinkMode,

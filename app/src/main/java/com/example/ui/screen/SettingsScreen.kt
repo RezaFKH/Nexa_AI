@@ -75,7 +75,6 @@ fun SettingsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var urlInput by remember(state.backendUrl) { mutableStateOf(state.backendUrl) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -187,147 +186,7 @@ fun SettingsScreen(
                     }
                 }
 
-                // Node.js + PostgreSQL Backend Card
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainer)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(22.dp))
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Dns,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = stringResource(R.string.backend_sync_title),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = stringResource(R.string.backend_stack_subtitle),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
 
-                        Switch(
-                            checked = state.backendEnabled,
-                            onCheckedChange = { enabled ->
-                                viewModel.saveBackendConfig(enabled, urlInput)
-                            },
-                            modifier = Modifier.testTag("backend_enabled_switch")
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = urlInput,
-                        onValueChange = { urlInput = it },
-                        label = { Text(stringResource(R.string.backend_url_label)) },
-                        placeholder = { Text("http://10.0.2.2:3000") },
-                        singleLine = true,
-                        textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("backend_url_input")
-                    )
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        OutlinedButton(
-                            onClick = { urlInput = "http://10.0.2.2:3000" },
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text(stringResource(R.string.emulator_host))
-                        }
-                        Button(
-                            onClick = { viewModel.testAndSyncBackend(urlInput) },
-                            enabled = !state.isTestingConnection && urlInput.isNotBlank(),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("test_sync_backend_button")
-                        ) {
-                            if (state.isTestingConnection) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                                Spacer(modifier = Modifier.size(8.dp))
-                                Text(stringResource(R.string.syncing_label))
-                            } else {
-                                Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text(stringResource(R.string.test_sync_postgres))
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surface)
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val statusColor = when (state.connectionSuccess) {
-                            true -> EmeraldLive
-                            false -> MaterialTheme.colorScheme.error
-                            null -> MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                        Icon(
-                            imageVector = when (state.connectionSuccess) {
-                                true -> Icons.Rounded.CheckCircle
-                                false -> Icons.Rounded.ErrorOutline
-                                null -> Icons.Rounded.Dns
-                            },
-                            contentDescription = null,
-                            tint = statusColor,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        val statusText = when (val st = state.status) {
-                            SettingsStatus.DirectMode -> stringResource(R.string.status_direct_mode)
-                            SettingsStatus.Connecting -> stringResource(R.string.status_connecting)
-                            is SettingsStatus.Connected -> st.summary
-                            is SettingsStatus.Error -> st.message?.ifBlank { null }
-                                ?: stringResource(R.string.status_backend_unreachable)
-                        }
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = statusColor
-                        )
-                    }
-                }
 
                 // Theme Appearance Selector
                 Column(
@@ -349,9 +208,9 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         listOf(
-                            Triple(ThemeMode.DARK, stringResource(R.string.theme_dark), Icons.Rounded.DarkMode),
+                            Triple(ThemeMode.SYSTEM, stringResource(R.string.theme_system), Icons.Rounded.SettingsSuggest),
                             Triple(ThemeMode.LIGHT, stringResource(R.string.theme_light), Icons.Rounded.LightMode),
-                            Triple(ThemeMode.SYSTEM, stringResource(R.string.theme_system), Icons.Rounded.SettingsSuggest)
+                            Triple(ThemeMode.DARK, stringResource(R.string.theme_dark), Icons.Rounded.DarkMode)
                         ).forEach { (mode, label, icon) ->
                             val selected = state.themeMode == mode
                             val pillBg by animateColorAsState(
