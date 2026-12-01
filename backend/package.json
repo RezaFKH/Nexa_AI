@@ -1,7 +1,7 @@
 {
-  "name": "aetherchat-backend",
+  "name": "nexaai-backend",
   "version": "1.0.0",
-  "description": "Node.js + PostgreSQL backend for AetherChat multi-provider AI client",
+  "description": "Node.js + PostgreSQL backend for NexaAI multi-provider AI client",
   "main": "src/server.js",
   "type": "module",
   "scripts": {

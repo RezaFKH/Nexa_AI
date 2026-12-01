@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Nexa AI</string>
+    <string name="app_name">NexaAI</string>
     <string name="back_action">بازگشت</string>
     <string name="nav_new_chat">گفتگوی جدید</string>
     <string name="nav_providers">کلیدهای API و مدل‌ها</string>
@@ -69,7 +69,7 @@
     <string name="starter_prompt_4">یک Modifier انیمیشن Shimmer در Jetpack Compose بنویس</string>
     <string name="switch_model_action">تغییر مدل</string>
     <string name="open_history_desc">باز کردن تاریخچه گفتگوها</string>
-    <string name="hero_banner_desc">بنر فضای کاری هوشمند Nexa AI</string>
+    <string name="hero_banner_desc">بنر فضای کاری هوشمند NexaAI</string>
     <string name="skills_title">مهارت‌های LLM</string>
     <string name="add_skill_cta">افزودن مهارت</string>
     <string name="edit_skill_title">ویرایش مهارت LLM</string>

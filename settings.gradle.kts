@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Nexa AI"
+rootProject.name = "NexaAI"
 
 include(":app")

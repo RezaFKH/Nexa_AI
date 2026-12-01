@@ -1,4 +1,4 @@
-# AetherChat Node.js + PostgreSQL Backend
+# NexaAI Node.js + PostgreSQL Backend
 
 ## Quick Start with Docker Compose
 ```bash

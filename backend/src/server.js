@@ -30,7 +30,7 @@ app.use('/api/skills', skillsRouter);
 initDatabase()
   .then(() => {
     app.listen(port, () => {
-      console.log(`AetherChat Node.js + PostgreSQL backend listening on port ${port}`);
+      console.log(`NexaAI Node.js + PostgreSQL backend listening on port ${port}`);
     });
   })
   .catch((err) => {

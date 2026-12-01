@@ -100,7 +100,7 @@ class AcademicResearchClient(okHttpClient: OkHttpClient) {
         val req = Request.Builder()
             .url(url)
             .addHeader("Accept", "application/atom+xml")
-            .addHeader("User-Agent", "AetherChat-Research/1.0")
+            .addHeader("User-Agent", "NexaAI-Research/1.0")
             .get()
             .build()
         researchClient.newCall(req).execute().use { resp ->
@@ -145,7 +145,7 @@ class AcademicResearchClient(okHttpClient: OkHttpClient) {
         val req = Request.Builder()
             .url(url)
             .addHeader("Accept", "application/json")
-            .addHeader("User-Agent", "AetherChat-Research/1.0")
+            .addHeader("User-Agent", "NexaAI-Research/1.0")
             .get()
             .build()
         researchClient.newCall(req).execute().use { resp ->

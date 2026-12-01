@@ -4,10 +4,11 @@ on:
   push:
     tags:
       - 'v*'
+      - 'NexaAI-*'
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Pre-release tag (e.g. v1.0.2-pre-release)'
+        description: 'Pre-release tag (e.g. NexaAI-v1.0.2-pre-release)'
         required: false
         default: ''
 
@@ -97,10 +98,10 @@ jobs:
             if [ -z "$TAG" ]; then
               git fetch --tags --quiet || true
               PATCH="${{ github.run_number }}"
-              TAG="v1.0.${PATCH}-pre-release"
+              TAG="NexaAI-v1.0.${PATCH}-pre-release"
               while git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; do
                 PATCH=$((PATCH + 1))
-                TAG="v1.0.${PATCH}-pre-release"
+                TAG="NexaAI-v1.0.${PATCH}-pre-release"
               done
             fi
           else
@@ -115,14 +116,14 @@ jobs:
             gradle :app:assembleRelease :app:bundleRelease \
               --no-daemon --max-workers=2 \
               -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
-            cp app/build/outputs/apk/release/*.apk "release-artifacts/AetherChat-${TAG}-release.apk"
-            cp app/build/outputs/bundle/release/*.aab "release-artifacts/AetherChat-${TAG}.aab"
+            cp app/build/outputs/apk/release/*.apk "release-artifacts/NexaAI-${TAG}-release.apk"
+            cp app/build/outputs/bundle/release/*.aab "release-artifacts/NexaAI-${TAG}.aab"
             echo "build_mode=signed-release" >> "$GITHUB_OUTPUT"
           else
             gradle :app:assembleDebug \
               --no-daemon --max-workers=2 \
               -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
-            cp app/build/outputs/apk/debug/*.apk "release-artifacts/AetherChat-${TAG}.apk"
+            cp app/build/outputs/apk/debug/*.apk "release-artifacts/NexaAI-${TAG}.apk"
             echo "build_mode=debug-signed" >> "$GITHUB_OUTPUT"
           fi
 
@@ -131,7 +132,7 @@ jobs:
         with:
           tag_name: ${{ steps.build_apk.outputs.tag_name }}
           target_commitish: ${{ github.sha }}
-          name: AetherChat ${{ steps.build_apk.outputs.tag_name }} (Pre-release)
+          name: NexaAI ${{ steps.build_apk.outputs.tag_name }} (Pre-release)
           prerelease: true
           generate_release_notes: true
           files: release-artifacts/*

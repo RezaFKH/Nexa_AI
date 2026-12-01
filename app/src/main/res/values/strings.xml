@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Nexa AI</string>
+    <string name="app_name">NexaAI</string>
     <string name="back_action">Back</string>
     <string name="nav_new_chat">New Chat</string>
     <string name="nav_providers">API Keys &amp; Models</string>
@@ -61,7 +61,7 @@
     <string name="rename_action">Rename</string>
     <string name="delete_action">Delete</string>
     <string name="add_first_key_title">Add Your First AI API Key</string>
-    <string name="add_first_key_desc">Paste a Gemini, OpenAI, Anthropic, OpenRouter, Groq, or custom API key. Nexa AI fetches every available model directly from your key.</string>
+    <string name="add_first_key_desc">Paste a Gemini, OpenAI, Anthropic, OpenRouter, Groq, or custom API key. NexaAI fetches every available model directly from your key.</string>
     <string name="quick_prompts_title">Quick Prompts</string>
     <string name="starter_prompt_1">What are the latest major AI model releases and breakthroughs this week?</string>
     <string name="starter_prompt_2">Explain PostgreSQL indexing strategies with real SQL examples</string>
@@ -69,7 +69,7 @@
     <string name="starter_prompt_4">Write a Jetpack Compose animated shimmer modifier</string>
     <string name="switch_model_action">Switch Model</string>
     <string name="open_history_desc">Open chat history</string>
-    <string name="hero_banner_desc">Nexa AI neural workspace banner</string>
+    <string name="hero_banner_desc">NexaAI neural workspace banner</string>
     <string name="skills_title">LLM Skills</string>
     <string name="add_skill_cta">Add Skill</string>
     <string name="edit_skill_title">Edit LLM Skill</string>
