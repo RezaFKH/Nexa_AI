@@ -1,7 +1,12 @@
 package com.example
 
 import android.content.Context
+import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.AetherDatabase
+import com.example.data.local.ConversationEntity
+import com.example.data.local.MessageEntity
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -17,5 +22,130 @@ class ExampleRobolectricTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val appName = context.getString(R.string.app_name)
     assertEquals("NexaAI", appName)
+  }
+
+  @Test
+  fun `saving messages and updating conversation preview preserves messages`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val db = Room.inMemoryDatabaseBuilder(context, AetherDatabase::class.java)
+      .allowMainThreadQueries()
+      .build()
+    try {
+      val convDao = db.conversationDao()
+      val msgDao = db.messageDao()
+
+      val convId = "conv-1"
+      convDao.upsertConversation(
+        ConversationEntity(
+          id = convId,
+          title = "Hello",
+          providerId = "p1",
+          modelId = "gemini-4-hydrogen",
+          thinkModeEnabled = false,
+          isPinned = false,
+          createdAt = 100L,
+          updatedAt = 100L
+        )
+      )
+
+      msgDao.upsertMessage(
+        MessageEntity(
+          id = "msg-user",
+          conversationId = convId,
+          role = "USER",
+          content = "Hi!",
+          createdAt = 101L
+        )
+      )
+      convDao.updatePreview(convId, 102L, "Hi!")
+
+      msgDao.upsertMessage(
+        MessageEntity(
+          id = "msg-assistant",
+          conversationId = convId,
+          role = "ASSISTANT",
+          content = "Hello there!",
+          createdAt = 103L
+        )
+      )
+      convDao.updatePreview(convId, 104L, "Hello there!")
+
+      val savedMessages = msgDao.getMessagesOnce(convId)
+      assertEquals(2, savedMessages.size)
+      assertEquals("msg-user", savedMessages[0].id)
+      assertEquals("msg-assistant", savedMessages[1].id)
+
+      // Also verify @Upsert on existing conversation does not trigger CASCADE delete
+      convDao.upsertConversation(
+        ConversationEntity(
+          id = convId,
+          title = "Hello Updated",
+          providerId = "p1",
+          modelId = "gemini-4-hydrogen",
+          thinkModeEnabled = true,
+          isPinned = true,
+          createdAt = 100L,
+          updatedAt = 105L,
+          previewText = "Hello there!"
+        )
+      )
+      assertEquals(2, msgDao.getMessagesOnce(convId).size)
+    } finally {
+      db.close()
+    }
+  }
+
+  @Test
+  fun `updating saved provider key preserves id and updates models`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val db = Room.inMemoryDatabaseBuilder(context, AetherDatabase::class.java)
+      .allowMainThreadQueries()
+      .build()
+    try {
+      val providerDao = db.providerDao()
+      val original = com.example.data.local.ProviderEntity(
+        id = "prov-1",
+        name = "Gemini",
+        providerType = "GEMINI",
+        baseUrl = "https://generativelanguage.googleapis.com",
+        apiKey = "AIzaOldKey1234",
+        apiKeyHint = "AIza••••1234",
+        isActive = true,
+        createdAt = 500L
+      )
+      providerDao.upsertProvider(original)
+      providerDao.replaceProviderModels(
+        "prov-1",
+        listOf(
+          com.example.data.local.ModelEntity(
+            id = "prov-1:gemini-2.5-flash",
+            providerId = "prov-1",
+            modelId = "gemini-2.5-flash",
+            displayName = "Gemini 2.5 Flash",
+            supportsThinking = true,
+            supportsVision = true,
+            supportsFiles = true,
+            supportsSearchGrounding = true,
+            contextWindow = 1048576
+          )
+        )
+      )
+
+      val edited = original.copy(
+        name = "Work Gemini",
+        apiKey = "AIzaNewKey9876",
+        apiKeyHint = "AIza••••9876"
+      )
+      providerDao.upsertProvider(edited)
+
+      val loaded = providerDao.getProvidersWithModelsOnce()
+      assertEquals(1, loaded.size)
+      assertEquals("prov-1", loaded[0].provider.id)
+      assertEquals("Work Gemini", loaded[0].provider.name)
+      assertEquals("AIzaNewKey9876", loaded[0].provider.apiKey)
+      assertEquals(1, loaded[0].models.size)
+    } finally {
+      db.close()
+    }
   }
 }

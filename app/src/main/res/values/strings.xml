@@ -30,7 +30,9 @@
     <string name="select_model_title">Switch Provider &amp; Model</string>
     <string name="select_provider_model_fallback">Select Provider &amp; Model</string>
     <string name="add_provider_cta">Add Provider API Key</string>
+    <string name="edit_provider_title">Edit API Key</string>
     <string name="verify_fetch_models">Verify Key &amp; Fetch Models</string>
+    <string name="save_verify_models">Save &amp; Verify Models</string>
     <string name="backend_sync_title">Node.js + PostgreSQL Backend</string>
     <string name="backend_stack_subtitle">Express REST + SSE + PostgreSQL 16</string>
     <string name="language_section_title">Language</string>
@@ -89,6 +91,7 @@
     <string name="api_keys_short">API Keys</string>
     <string name="api_key_with_hint">API Key (%1$s)</string>
     <string name="toggle_key_visibility_desc">Toggle API key visibility</string>
+    <string name="edit_provider_desc">Edit API key</string>
     <string name="refresh_models_desc">Refresh models</string>
     <string name="delete_provider_desc">Delete provider</string>
     <string name="toggle_models_list_desc">Toggle models list</string>

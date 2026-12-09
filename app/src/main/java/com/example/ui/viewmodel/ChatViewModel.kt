@@ -29,12 +29,14 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 sealed class ChatToast {
@@ -626,27 +628,33 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
                 errorMsg = e.message ?: "Streaming failed"
             }
         } finally {
-            val finalMsg = ChatMessage(
-                id = assistantId,
-                conversationId = conversationId,
-                role = MessageRole.ASSISTANT,
-                content = accContent,
-                thinkingContent = accThinking,
-                modelId = model.displayName,
-                providerName = provider.name,
-                groundingSources = accSources.values.toList(),
-                isStreaming = false,
-                isThinkingStreaming = false,
-                errorMessage = errorMsg,
-                createdAt = createdAt
-            )
-            if (accContent.isNotEmpty() || accThinking.isNotEmpty() || accSources.isNotEmpty() || errorMsg != null) {
-                withContext(NonCancellable) {
+            withContext(NonCancellable) {
+                val finalMsg = ChatMessage(
+                    id = assistantId,
+                    conversationId = conversationId,
+                    role = MessageRole.ASSISTANT,
+                    content = accContent,
+                    thinkingContent = accThinking,
+                    modelId = model.displayName,
+                    providerName = provider.name,
+                    groundingSources = accSources.values.toList(),
+                    isStreaming = false,
+                    isThinkingStreaming = false,
+                    errorMessage = errorMsg,
+                    createdAt = createdAt
+                )
+                if (accContent.isNotEmpty() || accThinking.isNotEmpty() || accSources.isNotEmpty() || errorMsg != null) {
                     repository.saveMessage(finalMsg)
+                    _streamingMessage.value = finalMsg
+                    withTimeoutOrNull(400) {
+                        repository.observeMessages(conversationId).first { list ->
+                            list.any { it.id == assistantId }
+                        }
+                    }
                 }
+                _streamingMessage.value = null
+                _isGenerating.value = false
             }
-            _streamingMessage.value = null
-            _isGenerating.value = false
         }
     }
 

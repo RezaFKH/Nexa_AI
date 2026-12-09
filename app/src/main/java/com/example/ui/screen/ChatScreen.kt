@@ -5,8 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -105,9 +104,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun ChatScreen(
     viewModel: ChatViewModel,
-    onOpenProviders: () -> Unit,
     onOpenSkills: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: (openAddProvider: Boolean) -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -158,7 +156,6 @@ fun ChatScreen(
                 matchedSnippets = state.matchedSnippets,
                 activeConversationId = state.activeConversationId,
                 searchQuery = state.searchQuery,
-                providerCount = state.providersWithModels.size,
                 skillsCount = state.skills.size,
                 backendEnabled = state.backendEnabled,
                 onSearchChange = viewModel::onSearchQueryChange,
@@ -185,9 +182,8 @@ fun ChatScreen(
                 onRenameConversation = viewModel::renameConversation,
                 onTogglePin = viewModel::togglePinConversation,
                 onDeleteConversation = viewModel::deleteConversation,
-                onOpenProviders = { navigateAfterDrawer(onOpenProviders) },
                 onOpenSkills = { navigateAfterDrawer(onOpenSkills) },
-                onOpenSettings = { navigateAfterDrawer(onOpenSettings) },
+                onOpenSettings = { navigateAfterDrawer { onOpenSettings(false) } },
                 onDrawerWidthMeasured = { measured ->
                     if (measured > 0f) drawerWidthPx = measured
                 }
@@ -226,7 +222,7 @@ fun ChatScreen(
                 onStop = viewModel::stopGeneration,
                 onRegenerate = viewModel::regenerateLastResponse,
                 onQuickPrompt = { prompt -> viewModel.sendMessage(prompt) },
-                onOpenProviders = onOpenProviders
+                onOpenProviders = { onOpenSettings(true) }
             )
         }
 
@@ -272,7 +268,7 @@ fun ChatScreen(
             selectedProviderId = state.selectedProvider?.id,
             selectedModelId = state.selectedModel?.modelId,
             onSelectModel = viewModel::selectProviderAndModel,
-            onManageProviders = onOpenProviders,
+            onManageProviders = { onOpenSettings(state.providersWithModels.isEmpty()) },
             onDismiss = { showModelSheet = false }
         )
     }
@@ -378,10 +374,14 @@ private fun ChatWorkspace(
             AnimatedContent(
                 targetState = state.messages.isEmpty(),
                 transitionSpec = {
-                    (fadeIn(tween(240)) + scaleIn(
-                        initialScale = 0.985f,
-                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                    )) togetherWith (fadeOut(tween(180)) + scaleOut(targetScale = 0.985f))
+                    val softEase = CubicBezierEasing(0.28f, 0.0f, 0.20f, 1.0f)
+                    (fadeIn(tween(380, easing = softEase)) + scaleIn(
+                        initialScale = 0.98f,
+                        animationSpec = tween(400, easing = softEase)
+                    )) togetherWith (fadeOut(tween(300, easing = softEase)) + scaleOut(
+                        targetScale = 0.985f,
+                        animationSpec = tween(320, easing = softEase)
+                    ))
                 },
                 label = "chat_empty_vs_list",
                 modifier = Modifier

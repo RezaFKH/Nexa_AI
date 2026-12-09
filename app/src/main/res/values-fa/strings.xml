@@ -30,7 +30,9 @@
     <string name="select_model_title">انتخاب سرویس‌دهنده و مدل</string>
     <string name="select_provider_model_fallback">انتخاب سرویس‌دهنده و مدل</string>
     <string name="add_provider_cta">افزودن کلید API سرویس‌دهنده</string>
+    <string name="edit_provider_title">ویرایش کلید API</string>
     <string name="verify_fetch_models">بررسی کلید و دریافت مدل‌ها</string>
+    <string name="save_verify_models">ذخیره و بررسی مدل‌ها</string>
     <string name="backend_sync_title">بک‌اند Node.js + PostgreSQL</string>
     <string name="backend_stack_subtitle">Express REST + SSE + PostgreSQL 16</string>
     <string name="language_section_title">زبان برنامه</string>
@@ -89,6 +91,7 @@
     <string name="api_keys_short">کلیدهای API</string>
     <string name="api_key_with_hint">کلید API (\u2066%1$s\u2069)</string>
     <string name="toggle_key_visibility_desc">نمایش یا مخفی کردن کلید API</string>
+    <string name="edit_provider_desc">ویرایش کلید API</string>
     <string name="refresh_models_desc">به‌روزرسانی مدل‌ها</string>
     <string name="delete_provider_desc">حذف سرویس‌دهنده</string>
     <string name="toggle_models_list_desc">نمایش یا بستن فهرست مدل‌ها</string>

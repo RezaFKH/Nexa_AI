@@ -7,6 +7,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Relation
 import androidx.room.Transaction
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 data class ProviderWithModelsEntity(
@@ -31,10 +32,10 @@ interface ProviderDao {
     @Query("SELECT * FROM providers WHERE id = :id LIMIT 1")
     suspend fun getProviderById(id: String): ProviderEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertProvider(provider: ProviderEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertModels(models: List<ModelEntity>)
 
     @Query("DELETE FROM models WHERE providerId = :providerId")
@@ -72,11 +73,14 @@ interface ConversationDao {
     @Query("SELECT * FROM conversations WHERE id = :id LIMIT 1")
     suspend fun getConversation(id: String): ConversationEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertConversation(conversation: ConversationEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertConversations(conversations: List<ConversationEntity>)
+
+    @Query("UPDATE conversations SET updatedAt = :updatedAt, previewText = CASE WHEN :previewText != '' THEN :previewText ELSE previewText END WHERE id = :id")
+    suspend fun updatePreview(id: String, updatedAt: Long, previewText: String)
 
     @Query("UPDATE conversations SET title = :title, updatedAt = :updatedAt WHERE id = :id")
     suspend fun renameConversation(id: String, title: String, updatedAt: Long)
@@ -113,10 +117,10 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY createdAt ASC")
     suspend fun getMessagesOnce(conversationId: String): List<MessageEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertMessage(message: MessageEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertMessages(messages: List<MessageEntity>)
 
     @Query("DELETE FROM messages WHERE id = :messageId")

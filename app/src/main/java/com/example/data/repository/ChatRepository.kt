@@ -336,6 +336,51 @@ class ChatRepository(
         return Result.success(ProviderWithModels(provider, models))
     }
 
+    suspend fun updateProviderAndFetchModels(
+        provider: AiProvider,
+        name: String,
+        providerType: ProviderType,
+        baseUrl: String,
+        apiKey: String
+    ): Result<ProviderWithModels> {
+        val cleanName = name.trim().ifBlank { providerType.displayName }
+        val cleanBaseUrl = baseUrl.trim().trimEnd('/').ifBlank { providerType.defaultBaseUrl }
+        val cleanKey = apiKey.trim()
+
+        val discovered = llmGateway.fetchModels(providerType, cleanBaseUrl, cleanKey)
+        if (discovered.isFailure) {
+            return Result.failure(discovered.exceptionOrNull() ?: Exception("Failed to verify API key"))
+        }
+
+        val models = llmGateway.buildModelsForProvider(provider.id, discovered.getOrThrow())
+        val updatedProvider = provider.copy(
+            name = cleanName,
+            providerType = providerType,
+            baseUrl = cleanBaseUrl,
+            apiKey = cleanKey,
+            apiKeyHint = llmGateway.maskKey(cleanKey),
+            isActive = true
+        )
+
+        saveProviderLocally(updatedProvider, models)
+
+        val currentProviderId = preferencesStore.activeProviderId.first()
+        val currentModelId = preferencesStore.activeModelId.first()
+        if (currentProviderId == updatedProvider.id) {
+            val stillValid = !currentModelId.isNullOrBlank() &&
+                models.any { it.modelId == currentModelId }
+            if (!stillValid) {
+                val defaultModel = models.firstOrNull { it.modelId.equals("gemini-4-hydrogen", ignoreCase = true) }?.modelId
+                    ?: models.firstOrNull()?.modelId
+                preferencesStore.setActiveSelection(updatedProvider.id, defaultModel)
+            }
+        } else {
+            ensureActiveSelection(updatedProvider.id, models)
+        }
+
+        return Result.success(ProviderWithModels(updatedProvider, models))
+    }
+
     private suspend fun saveProviderLocally(provider: AiProvider, models: List<AiModel>) {
         providerDao.upsertProvider(
             ProviderEntity(
@@ -547,16 +592,12 @@ class ChatRepository(
             )
         )
         if (updateConversationPreview) {
-            val conv = conversationDao.getConversation(message.conversationId)
-            if (conv != null) {
-                val preview = message.content.replace("\n", " ").take(90)
-                conversationDao.upsertConversation(
-                    conv.copy(
-                        updatedAt = System.currentTimeMillis(),
-                        previewText = preview.ifBlank { conv.previewText }
-                    )
-                )
-            }
+            val preview = message.content.replace("\n", " ").trim().take(90)
+            conversationDao.updatePreview(
+                id = message.conversationId,
+                updatedAt = System.currentTimeMillis(),
+                previewText = preview
+            )
         }
     }
 

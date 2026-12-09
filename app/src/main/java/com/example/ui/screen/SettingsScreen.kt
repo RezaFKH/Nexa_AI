@@ -17,37 +17,30 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.SettingsSuggest
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,14 +48,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.model.AiProvider
+import com.example.ui.components.ApiKeysAndModelsSection
+import com.example.ui.components.ProviderEditorBottomSheet
 import com.example.ui.theme.AppLanguage
-import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.ThemeMode
-import com.example.ui.viewmodel.SettingsStatus
+import com.example.ui.viewmodel.ProvidersViewModel
 import com.example.ui.viewmodel.SettingsViewModel
 import com.example.util.LocaleHelper
 import java.util.Locale
@@ -71,13 +65,44 @@ import java.util.Locale
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
+    providersViewModel: ProvidersViewModel,
+    openAddProviderOnLaunch: Boolean = false,
     onBack: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val providersState by providersViewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var showProviderSheet by rememberSaveable { mutableStateOf(false) }
+    var editingProviderId by rememberSaveable { mutableStateOf<String?>(null) }
+    var handledLaunchAdd by rememberSaveable { mutableStateOf(false) }
+
+    val editingProvider: AiProvider? = remember(editingProviderId, providersState.providers) {
+        editingProviderId?.let { id ->
+            providersState.providers.firstOrNull { it.provider.id == id }?.provider
+        }
+    }
+
+    LaunchedEffect(openAddProviderOnLaunch) {
+        if (openAddProviderOnLaunch && !handledLaunchAdd) {
+            handledLaunchAdd = true
+            editingProviderId = null
+            showProviderSheet = true
+        }
+    }
+
+    LaunchedEffect(providersState.errorMessage, providersState.successMessage) {
+        val msg = providersState.errorMessage ?: providersState.successMessage
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            providersViewModel.clearMessages()
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.nav_settings)) },
@@ -112,6 +137,27 @@ fun SettingsScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                // API Keys & Models Section
+                ApiKeysAndModelsSection(
+                    state = providersState,
+                    onAddClick = {
+                        providersViewModel.clearMessages()
+                        editingProviderId = null
+                        showProviderSheet = true
+                    },
+                    onEditClick = { provider ->
+                        providersViewModel.clearMessages()
+                        editingProviderId = provider.id
+                        showProviderSheet = true
+                    },
+                    onRefreshClick = { provider ->
+                        providersViewModel.refreshModels(provider)
+                    },
+                    onDeleteClick = { providerId ->
+                        providersViewModel.deleteProvider(providerId)
+                    }
+                )
+
                 // Language Selector Card
                 Column(
                     modifier = Modifier
@@ -186,8 +232,6 @@ fun SettingsScreen(
                     }
                 }
 
-
-
                 // Theme Appearance Selector
                 Column(
                     modifier = Modifier
@@ -256,5 +300,32 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showProviderSheet) {
+        ProviderEditorBottomSheet(
+            initialProvider = editingProvider,
+            isVerifying = providersState.isVerifying,
+            errorMessage = providersState.errorMessage,
+            onSave = { name, type, baseUrl, apiKey ->
+                val target = editingProvider
+                if (target == null) {
+                    providersViewModel.addProvider(name, type, baseUrl, apiKey) {
+                        showProviderSheet = false
+                        editingProviderId = null
+                    }
+                } else {
+                    providersViewModel.updateProvider(target, name, type, baseUrl, apiKey) {
+                        showProviderSheet = false
+                        editingProviderId = null
+                    }
+                }
+            },
+            onDismiss = {
+                showProviderSheet = false
+                editingProviderId = null
+                providersViewModel.clearMessages()
+            }
+        )
     }
 }

@@ -1,7 +1,15 @@
-package com.example.ui.screen
+package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,27 +19,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Key
@@ -43,22 +46,16 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,174 +71,163 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.model.AiProvider
 import com.example.data.model.ProviderType
 import com.example.data.model.ProviderWithModels
-import com.example.ui.viewmodel.ProvidersViewModel
+import com.example.ui.viewmodel.ProvidersUiState
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val SoftExpandEasing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1.0f)
+
 @Composable
-fun ProvidersScreen(
-    viewModel: ProvidersViewModel,
-    onBack: () -> Unit
+fun ApiKeysAndModelsSection(
+    state: ProvidersUiState,
+    onAddClick: () -> Unit,
+    onEditClick: (AiProvider) -> Unit,
+    onRefreshClick: (AiProvider) -> Unit,
+    onDeleteClick: (String) -> Unit
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val snackbarHostState = remember { SnackbarHostState() }
-    var showAddSheet by rememberSaveable { mutableStateOf(false) }
-    var checkedInitialEmpty by rememberSaveable { mutableStateOf(false) }
-
-    LaunchedEffect(state.isLoaded, state.providers.isEmpty()) {
-        if (state.isLoaded && !checkedInitialEmpty) {
-            checkedInitialEmpty = true
-            if (state.providers.isEmpty()) {
-                showAddSheet = true
-            }
-        }
-    }
-
-    LaunchedEffect(state.errorMessage, state.successMessage) {
-        val msg = state.errorMessage ?: state.successMessage
-        if (msg != null) {
-            snackbarHostState.showSnackbar(msg)
-            viewModel.clearMessages()
-        }
-    }
-
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.nav_providers)) },
-                navigationIcon = {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("providers_back_button")
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.back_action)
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(22.dp))
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = 0.9f,
+                    stiffness = Spring.StiffnessMediumLow
                 )
             )
-        },
-        floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { showAddSheet = true },
-                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                text = { Text(stringResource(R.string.add_api_key_fab)) },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .testTag("fab_add_provider")
-            )
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentAlignment = Alignment.TopCenter
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            if (state.providers.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .widthIn(max = 560.dp)
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Spacer(modifier = Modifier.height(36.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Key,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = stringResource(R.string.nav_providers),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (state.providers.isNotEmpty()) {
                     Box(
                         modifier = Modifier
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer),
-                        contentAlignment = Alignment.Center
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Key,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
-                    Text(
-                        text = stringResource(R.string.no_providers_title),
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = stringResource(R.string.no_providers_desc),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Button(
-                        onClick = { showAddSheet = true },
-                        modifier = Modifier.testTag("empty_add_provider_button")
-                    ) {
-                        Text(stringResource(R.string.add_provider_cta))
-                    }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .widthIn(max = 720.dp),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(state.providers, key = { it.provider.id }) { pwm ->
-                        ProviderCard(
-                            pwm = pwm,
-                            isRefreshing = state.refreshingProviderId == pwm.provider.id,
-                            onRefresh = { viewModel.refreshModels(pwm.provider) },
-                            onDelete = { viewModel.deleteProvider(pwm.provider.id) }
+                        Text(
+                            text = "${state.providers.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
                 }
             }
-        }
-    }
 
-    if (showAddSheet) {
-        AddProviderBottomSheet(
-            isVerifying = state.isVerifying,
-            errorMessage = state.errorMessage,
-            onVerifyAndAdd = { name, type, baseUrl, apiKey ->
-                viewModel.addProvider(name, type, baseUrl, apiKey) {
-                    showAddSheet = false
+            if (state.providers.isNotEmpty()) {
+                FilledTonalButton(
+                    onClick = onAddClick,
+                    modifier = Modifier.testTag("settings_add_provider_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.size(4.dp))
+                    Text(stringResource(R.string.add_api_key_fab))
                 }
-            },
-            onDismiss = { showAddSheet = false }
-        )
+            }
+        }
+
+        if (state.providers.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.no_providers_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = stringResource(R.string.no_providers_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = onAddClick,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("empty_add_provider_button")
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text(stringResource(R.string.add_provider_cta))
+                }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                state.providers.forEach { pwm ->
+                    ProviderCard(
+                        pwm = pwm,
+                        isRefreshing = state.refreshingProviderId == pwm.provider.id,
+                        onEdit = { onEditClick(pwm.provider) },
+                        onRefresh = { onRefreshClick(pwm.provider) },
+                        onDelete = { onDeleteClick(pwm.provider.id) }
+                    )
+                }
+            }
+        }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ProviderCard(
+fun ProviderCard(
     pwm: ProviderWithModels,
     isRefreshing: Boolean,
+    onEdit: () -> Unit,
     onRefresh: () -> Unit,
     onDelete: () -> Unit
 ) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable(pwm.provider.id) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp))
-            .animateContentSize()
-            .padding(16.dp),
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = 0.9f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
@@ -252,32 +238,52 @@ private fun ProviderCard(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onEdit)
+                    .padding(vertical = 2.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(12.dp)
+                        .size(11.dp)
                         .clip(CircleShape)
                         .background(pwm.provider.providerType.badgeColor)
                 )
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = pwm.provider.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "${pwm.provider.providerType.displayName} • ${pwm.provider.apiKeyHint}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.testTag("edit_provider_${pwm.provider.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = stringResource(R.string.edit_provider_desc),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                IconButton(
                     onClick = onRefresh,
-                    enabled = !isRefreshing
+                    enabled = !isRefreshing,
+                    modifier = Modifier.testTag("refresh_provider_${pwm.provider.id}")
                 ) {
                     if (isRefreshing) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -285,15 +291,20 @@ private fun ProviderCard(
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = stringResource(R.string.refresh_models_desc),
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
-                IconButton(onClick = onDelete) {
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.testTag("delete_provider_${pwm.provider.id}")
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
                         contentDescription = stringResource(R.string.delete_provider_desc),
-                        tint = MaterialTheme.colorScheme.error
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
@@ -322,7 +333,11 @@ private fun ProviderCard(
             )
         }
 
-        AnimatedVisibility(visible = expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(340, easing = SoftExpandEasing)) + fadeIn(tween(280)),
+            exit = shrinkVertically(tween(280, easing = SoftExpandEasing)) + fadeOut(tween(220))
+        ) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -331,7 +346,7 @@ private fun ProviderCard(
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surface)
+                            .background(MaterialTheme.colorScheme.surfaceContainer)
                             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
                             .padding(horizontal = 9.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -369,17 +384,26 @@ private fun ProviderCard(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AddProviderBottomSheet(
+fun ProviderEditorBottomSheet(
+    initialProvider: AiProvider?,
     isVerifying: Boolean,
     errorMessage: String?,
-    onVerifyAndAdd: (name: String, type: ProviderType, baseUrl: String, apiKey: String) -> Unit,
+    onSave: (name: String, type: ProviderType, baseUrl: String, apiKey: String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedType by remember { mutableStateOf(ProviderType.GEMINI) }
-    var customName by remember { mutableStateOf(ProviderType.GEMINI.displayName) }
-    var baseUrl by remember { mutableStateOf(ProviderType.GEMINI.defaultBaseUrl) }
-    var apiKey by remember { mutableStateOf("") }
+    var selectedType by remember(initialProvider?.id) {
+        mutableStateOf(initialProvider?.providerType ?: ProviderType.GEMINI)
+    }
+    var customName by remember(initialProvider?.id) {
+        mutableStateOf(initialProvider?.name ?: ProviderType.GEMINI.displayName)
+    }
+    var baseUrl by remember(initialProvider?.id) {
+        mutableStateOf(initialProvider?.baseUrl ?: ProviderType.GEMINI.defaultBaseUrl)
+    }
+    var apiKey by remember(initialProvider?.id) {
+        mutableStateOf(initialProvider?.apiKey.orEmpty())
+    }
     var showKey by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
@@ -398,7 +422,9 @@ private fun AddProviderBottomSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                text = stringResource(R.string.add_provider_cta),
+                text = stringResource(
+                    if (initialProvider == null) R.string.add_provider_cta else R.string.edit_provider_title
+                ),
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -425,9 +451,16 @@ private fun AddProviderBottomSheet(
                                 RoundedCornerShape(50)
                             )
                             .clickable {
+                                val previousType = selectedType
                                 selectedType = type
-                                customName = type.displayName
-                                baseUrl = type.defaultBaseUrl
+                                if (customName == previousType.displayName || customName.isBlank()) {
+                                    customName = type.displayName
+                                }
+                                if (baseUrl == previousType.defaultBaseUrl || baseUrl.isBlank()) {
+                                    baseUrl = type.defaultBaseUrl
+                                } else if (initialProvider == null) {
+                                    baseUrl = type.defaultBaseUrl
+                                }
                             }
                             .padding(horizontal = 13.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -502,7 +535,7 @@ private fun AddProviderBottomSheet(
             }
 
             Button(
-                onClick = { onVerifyAndAdd(customName, selectedType, baseUrl, apiKey) },
+                onClick = { onSave(customName, selectedType, baseUrl, apiKey) },
                 enabled = !isVerifying && apiKey.isNotBlank(),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -518,7 +551,11 @@ private fun AddProviderBottomSheet(
                     Spacer(modifier = Modifier.size(8.dp))
                     Text(stringResource(R.string.discovering_models))
                 } else {
-                    Text(stringResource(R.string.verify_fetch_models))
+                    Text(
+                        stringResource(
+                            if (initialProvider == null) R.string.verify_fetch_models else R.string.save_verify_models
+                        )
+                    )
                 }
             }
         }

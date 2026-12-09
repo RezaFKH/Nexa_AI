@@ -81,6 +81,38 @@ class ProvidersViewModel(private val repository: ChatRepository) : ViewModel() {
         }
     }
 
+    fun updateProvider(
+        existingProvider: AiProvider,
+        name: String,
+        providerType: ProviderType,
+        baseUrl: String,
+        apiKey: String,
+        onSuccess: () -> Unit
+    ) {
+        if (apiKey.isBlank()) {
+            _error.value = "Please enter a valid API key."
+            return
+        }
+        viewModelScope.launch {
+            _isVerifying.value = true
+            _error.value = null
+            _success.value = null
+            repository.updateProviderAndFetchModels(
+                provider = existingProvider,
+                name = name.ifBlank { providerType.displayName },
+                providerType = providerType,
+                baseUrl = baseUrl.ifBlank { providerType.defaultBaseUrl },
+                apiKey = apiKey
+            ).onSuccess { pwm ->
+                _success.value = "Updated ${pwm.provider.name} with ${pwm.models.size} models."
+                onSuccess()
+            }.onFailure { err ->
+                _error.value = err.message ?: "Failed to verify key or fetch models."
+            }
+            _isVerifying.value = false
+        }
+    }
+
     fun refreshModels(provider: AiProvider) {
         viewModelScope.launch {
             _refreshingId.value = provider.id
