@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -37,7 +38,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -45,10 +48,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -58,6 +64,7 @@ import com.example.data.model.ChatMessage
 import com.example.data.model.GroundingSource
 import com.example.data.model.MessageRole
 import com.example.util.AttachmentHelper
+import com.example.util.BidiTextHelper
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -71,9 +78,10 @@ fun MessageBubble(
     val uriHandler = LocalUriHandler.current
 
     if (message.role == MessageRole.USER) {
-        Row(
+        Column(
             modifier = modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -128,10 +136,48 @@ fun MessageBubble(
                     }
                 }
                 if (message.content.isNotBlank()) {
-                    Text(
-                        text = message.content,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface
+                    val dominantRtl = remember(message.content) {
+                        BidiTextHelper.hasPersianScript(message.content)
+                    }
+                    val lines = remember(message.content) { message.content.lines() }
+                    SelectionContainer {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            lines.forEach { line ->
+                                if (line.isBlank()) {
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                } else {
+                                    val isRtl = BidiTextHelper.isRtlLine(line, dominantRtl)
+                                    val displayLine = BidiTextHelper.isolateLtrRuns(line, isRtl)
+                                    CompositionLocalProvider(
+                                        LocalLayoutDirection provides BidiTextHelper.layoutDirectionFor(isRtl)
+                                    ) {
+                                        Text(
+                                            text = displayLine,
+                                            style = MaterialTheme.typography.bodyLarge.copy(
+                                                textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
+                                                textAlign = TextAlign.Start
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (message.content.isNotBlank()) {
+                IconButton(
+                    onClick = { clipboard.setText(AnnotatedString(message.content)) },
+                    modifier = Modifier
+                        .size(34.dp)
+                        .testTag("copy_user_message_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = stringResource(R.string.copy_action),
+                        modifier = Modifier.size(15.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -192,21 +238,6 @@ fun MessageBubble(
                         )
                     }
                 }
-                if (message.content.isNotBlank()) {
-                    IconButton(
-                        onClick = { clipboard.setText(AnnotatedString(message.content)) },
-                        modifier = Modifier
-                            .size(32.dp)
-                            .testTag("header_copy_message_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ContentCopy,
-                            contentDescription = stringResource(R.string.copy_action),
-                            modifier = Modifier.size(15.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
             }
 
             // Academic Research Searching Pill
@@ -238,6 +269,35 @@ fun MessageBubble(
                 }
             }
 
+            // Web Searching Pill
+            if (message.isWebSearching) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f))
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
+                            RoundedCornerShape(12.dp)
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Public,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.web_searching_status),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+
             // Think Mode Accordion
             if (message.thinkingContent.isNotBlank() || message.isThinkingStreaming) {
                 ThinkingAccordion(
@@ -250,9 +310,10 @@ fun MessageBubble(
             if (message.content.isNotBlank()) {
                 MarkdownText(
                     markdown = message.content,
+                    selectable = !message.isStreaming,
                     modifier = Modifier.fillMaxWidth()
                 )
-            } else if (message.isStreaming && !message.isThinkingStreaming && !message.isResearchSearching) {
+            } else if (message.isStreaming && !message.isThinkingStreaming && !message.isResearchSearching && !message.isWebSearching) {
                 StreamingDots()
             }
 

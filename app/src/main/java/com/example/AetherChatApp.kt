@@ -7,6 +7,7 @@ import com.example.data.local.PreferencesStore
 import com.example.data.remote.AcademicResearchClient
 import com.example.data.remote.BackendApiClient
 import com.example.data.remote.LlmGateway
+import com.example.data.remote.WebSearchClient
 import com.example.data.repository.ChatRepository
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -35,6 +36,7 @@ class AppContainer(application: Application) {
     val preferencesStore = PreferencesStore(application)
     val llmGateway = LlmGateway(okHttpClient)
     val academicResearchClient = AcademicResearchClient(okHttpClient)
+    val webSearchClient = WebSearchClient(okHttpClient)
     val backendApiClient = BackendApiClient(okHttpClient)
 
     val chatRepository = ChatRepository(
@@ -45,6 +47,7 @@ class AppContainer(application: Application) {
         preferencesStore = preferencesStore,
         llmGateway = llmGateway,
         academicResearchClient = academicResearchClient,
+        webSearchClient = webSearchClient,
         backendApiClient = backendApiClient,
         moshi = moshi
     )

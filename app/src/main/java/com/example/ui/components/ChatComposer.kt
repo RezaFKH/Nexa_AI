@@ -16,6 +16,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +67,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -71,6 +78,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -80,6 +89,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.ChatAttachment
@@ -147,9 +157,11 @@ fun ChatComposer(
         label = "think_fg"
     )
 
+    val canUseSearch = activeModelName != null
+    val searchActive = searchGroundingEnabled && canUseSearch
     val searchBg by animateColorAsState(
         targetValue = when {
-            searchGroundingEnabled && supportsSearchGrounding -> MaterialTheme.colorScheme.primaryContainer
+            searchActive -> MaterialTheme.colorScheme.primaryContainer
             else -> MaterialTheme.colorScheme.surfaceContainerHigh
         },
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -157,15 +169,15 @@ fun ChatComposer(
     )
     val searchBorder by animateColorAsState(
         targetValue = when {
-            searchGroundingEnabled && supportsSearchGrounding -> MaterialTheme.colorScheme.primary
+            searchActive -> MaterialTheme.colorScheme.primary
             else -> MaterialTheme.colorScheme.outlineVariant
         },
         label = "search_border"
     )
     val searchFg by animateColorAsState(
         targetValue = when {
-            searchGroundingEnabled && supportsSearchGrounding -> MaterialTheme.colorScheme.primary
-            supportsSearchGrounding -> MaterialTheme.colorScheme.onSurfaceVariant
+            searchActive -> MaterialTheme.colorScheme.primary
+            canUseSearch -> MaterialTheme.colorScheme.onSurfaceVariant
             else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
         },
         label = "search_fg"
@@ -309,9 +321,28 @@ fun ChatComposer(
                 }
             }
 
+            var allowFocus by remember { mutableStateOf(false) }
+            var wasFocused by remember { mutableStateOf(false) }
+            val inputFocusRequester = remember { FocusRequester() }
+
+            LaunchedEffect(allowFocus) {
+                if (allowFocus && !wasFocused) {
+                    delay(450)
+                    if (!wasFocused) {
+                        allowFocus = false
+                    }
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            allowFocus = true
+                        }
+                    }
                     .padding(horizontal = 4.dp, vertical = 4.dp)
             ) {
                 if (text.isEmpty()) {
@@ -335,6 +366,16 @@ fun ChatComposer(
                     maxLines = 6,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .focusRequester(inputFocusRequester)
+                        .focusProperties { canFocus = allowFocus }
+                        .onFocusChanged { focusState ->
+                            if (focusState.isFocused) {
+                                wasFocused = true
+                            } else if (wasFocused) {
+                                wasFocused = false
+                                allowFocus = false
+                            }
+                        }
                         .testTag("chat_composer_input")
                 )
             }
@@ -391,14 +432,14 @@ fun ChatComposer(
                         )
                     }
 
-                    // Google Search Grounding Icon Button
+                    // Web Search Icon Button
                     Box(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
                             .background(searchBg)
                             .border(1.dp, searchBorder, CircleShape)
-                            .alpha(if (supportsSearchGrounding) 1f else 0.65f)
+                            .alpha(if (canUseSearch) 1f else 0.65f)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onToggleSearchGrounding()

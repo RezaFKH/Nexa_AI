@@ -1,5 +1,10 @@
 package com.example
 
+import com.example.data.backup.BackupConversationEntry
+import com.example.data.backup.BackupConversationMetadata
+import com.example.data.backup.BackupMessageEntry
+import com.example.data.backup.ConversationBackupManager
+import com.example.data.backup.NexaConversationBackup
 import com.example.data.model.ChatAttachment
 import com.example.data.model.ChatMessage
 import com.example.data.model.GroundingSource
@@ -10,12 +15,16 @@ import com.example.data.remote.AcademicResearchClient
 import com.example.data.remote.AcademicSource
 import com.example.data.remote.DiscoveredModel
 import com.example.data.remote.LlmGateway
+import com.example.data.remote.WebSearchClient
 import com.example.ui.theme.AppLanguage
 import com.example.ui.theme.ThemeMode
 import com.example.ui.viewmodel.SettingsUiState
 import com.example.util.AttachmentHelper
+import com.example.util.BidiTextHelper
 import com.example.util.ContextWindowEstimator
 import com.example.util.LocaleHelper
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -195,5 +204,117 @@ class AetherChatUnitTest {
         val promptBlock = client.buildPromptBlock("transformer attention", arxivPapers + scholarPapers)
         assertTrue(promptBlock.contains("[arXiv] Attention Is All You Need"))
         assertTrue(promptBlock.contains("[Google Scholar] Attention is all you need"))
+    }
+
+    @Test
+    fun `web search client parses duckduckgo results and unwraps redirects`() {
+        val client = WebSearchClient(OkHttpClient())
+        val html = """
+            <div class="result">
+              <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fkotlinlang.org%2Fdocs%2Fhome.html&amp;rut=1">Kotlin <b>Docs</b></a>
+              <a class="result__snippet">Official Kotlin documentation and language guide.</a>
+            </div>
+        """.trimIndent()
+
+        val parsed = client.parseDuckDuckGoHtml(html)
+        assertEquals(1, parsed.size)
+        assertEquals("Kotlin Docs", parsed[0].title)
+        assertEquals("https://kotlinlang.org/docs/home.html", parsed[0].url)
+        assertEquals("Official Kotlin documentation and language guide.", parsed[0].snippet)
+    }
+
+    @Test
+    fun `bidi helper detects persian rtl lines and isolates embedded english runs`() {
+        assertTrue(BidiTextHelper.hasPersianScript("سلام دنیا"))
+        assertFalse(BidiTextHelper.hasPersianScript("Hello Kotlin"))
+
+        // Mixed Persian line starting with English must still be RTL
+        assertTrue(BidiTextHelper.isRtlLine("React یک کتابخانه است", fallbackRtl = false))
+        // Pure English line inside a Persian message must be LTR
+        assertFalse(BidiTextHelper.isRtlLine("npm install react-dom", fallbackRtl = true))
+        // Neutral line inherits dominant direction
+        assertTrue(BidiTextHelper.isRtlLine("1234", fallbackRtl = true))
+        assertFalse(BidiTextHelper.isRtlLine("1234", fallbackRtl = false))
+
+        val mixed = "مدل GPT 6 Luna و فایل build.gradle.kts آماده است."
+        val isolated = BidiTextHelper.isolateLtrRuns(mixed, isRtlContext = true)
+        assertTrue(isolated.contains("\u2066GPT 6 Luna\u2069"))
+        assertTrue(isolated.contains("\u2066build.gradle.kts\u2069"))
+        // Should not swallow trailing Persian text or spaces
+        assertTrue(isolated.contains("\u2066GPT 6 Luna\u2069 و"))
+    }
+
+    @Test
+    fun `conversation backup manager round-trips selected conversations and rejects invalid files`() {
+        val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+        val manager = ConversationBackupManager(moshi)
+
+        val backup = NexaConversationBackup(
+            exportedAt = 1_765_400_000_000L,
+            conversations = listOf(
+                BackupConversationEntry(
+                    conversation = BackupConversationMetadata(
+                        id = "conv-1",
+                        title = "Architecture Review",
+                        providerId = "prov-1",
+                        modelId = "gemini-4-hydrogen",
+                        thinkModeEnabled = true,
+                        isPinned = true,
+                        createdAt = 1_765_399_000_000L,
+                        updatedAt = 1_765_399_500_000L,
+                        previewText = "Clean MVVM overview"
+                    ),
+                    messages = listOf(
+                        BackupMessageEntry(
+                            id = "msg-1",
+                            role = "USER",
+                            content = "Summarize the PDF",
+                            attachments = listOf(
+                                ChatAttachment(
+                                    id = "att-1",
+                                    fileName = "spec.pdf",
+                                    mimeType = "application/pdf",
+                                    sizeBytes = 4096L,
+                                    extractedText = "Section 1: Overview"
+                                )
+                            ),
+                            createdAt = 1_765_399_100_000L
+                        ),
+                        BackupMessageEntry(
+                            id = "msg-2",
+                            role = "ASSISTANT",
+                            content = "Here is the summary.",
+                            thinkingContent = "Checking section 1.",
+                            modelId = "Gemini 4 Hydrogen",
+                            providerName = "Gemini",
+                            groundingSources = listOf(GroundingSource("Spec", "https://example.com")),
+                            createdAt = 1_765_399_200_000L
+                        )
+                    )
+                )
+            )
+        )
+
+        val json = manager.encodeBackup(backup)
+        val decoded = manager.decodeBackup(json)
+        assertTrue(decoded.isSuccess)
+        val parsed = decoded.getOrThrow()
+        assertEquals(1, parsed.conversations.size)
+        assertEquals("Architecture Review", parsed.conversations[0].conversation.title)
+        assertEquals(2, parsed.conversations[0].messages.size)
+        assertEquals("Section 1: Overview", parsed.conversations[0].messages[0].attachments[0].extractedText)
+        assertEquals("https://example.com", parsed.conversations[0].messages[1].groundingSources[0].url)
+
+        assertTrue(manager.decodeBackup("").isFailure)
+        assertTrue(manager.decodeBackup("{}").isFailure)
+        assertTrue(manager.decodeBackup("""{"format":"other-app","conversations":[]}""").isFailure)
+
+        val singleName = manager.suggestedFileName(1, "My Chat: V2!", 1_765_400_000_000L)
+        assertTrue(singleName.startsWith("nexaai_My_Chat_V2_"))
+        assertTrue(singleName.endsWith(".json"))
+
+        val multiName = manager.suggestedFileName(3, null, 1_765_400_000_000L)
+        assertTrue(multiName.startsWith("nexaai_backup_3chats_"))
+        assertTrue(multiName.endsWith(".json"))
     }
 }

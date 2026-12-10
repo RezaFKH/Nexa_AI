@@ -143,6 +143,7 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
                     supportsThinking = inferThinking(id),
                     supportsVision = true,
                     supportsFiles = true,
+                    supportsSearchGrounding = true,
                     contextWindow = 200000
                 )
             }
@@ -187,6 +188,7 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
                     supportsThinking = inferThinking(id),
                     supportsVision = inferVision(providerType, id),
                     supportsFiles = true,
+                    supportsSearchGrounding = true,
                     contextWindow = ctx
                 )
             }
@@ -219,12 +221,23 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
                     modelId = model.modelId,
                     history = history,
                     latestAttachments = pendingAttachments,
+                    supportsThinking = model.supportsThinking,
                     thinkMode = enableThink,
                     searchGrounding = enableSearch,
                     systemPrompt = systemPrompt
                 )
                 ProviderType.ANTHROPIC -> buildAnthropicRequest(cleanBase, cleanKey, model.modelId, history, pendingAttachments, enableThink, systemPrompt)
-                else -> buildOpenAiRequest(providerType, cleanBase, cleanKey, model.modelId, history, pendingAttachments, enableThink, systemPrompt)
+                else -> buildOpenAiRequest(
+                    providerType = providerType,
+                    baseUrl = cleanBase,
+                    apiKey = cleanKey,
+                    modelId = model.modelId,
+                    history = history,
+                    latestAttachments = pendingAttachments,
+                    supportsThinking = model.supportsThinking,
+                    thinkMode = enableThink,
+                    systemPrompt = systemPrompt
+                )
             }
         } catch (e: Exception) {
             trySend(StreamEvent.Error(e.message ?: "Failed to build request"))
@@ -281,6 +294,7 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
         modelId: String,
         history: List<ChatMessage>,
         latestAttachments: List<ChatAttachment>,
+        supportsThinking: Boolean,
         thinkMode: Boolean,
         searchGrounding: Boolean,
         systemPrompt: String
@@ -331,15 +345,21 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
                 )
             )
         }
-        if (thinkMode) {
+        if (supportsThinking) {
+            val thinkingConfig = JSONObject()
+            if (thinkMode) {
+                thinkingConfig
+                    .put("thinkingBudget", 4096)
+                    .put("includeThoughts", true)
+            } else {
+                thinkingConfig.put("includeThoughts", false)
+                if (modelId.contains("flash", ignoreCase = true)) {
+                    thinkingConfig.put("thinkingBudget", 0)
+                }
+            }
             payload.put(
                 "generationConfig",
-                JSONObject().put(
-                    "thinkingConfig",
-                    JSONObject()
-                        .put("thinkingBudget", 4096)
-                        .put("includeThoughts", true)
-                )
+                JSONObject().put("thinkingConfig", thinkingConfig)
             )
         }
         if (searchGrounding) {
@@ -446,6 +466,7 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
         modelId: String,
         history: List<ChatMessage>,
         latestAttachments: List<ChatAttachment>,
+        supportsThinking: Boolean,
         thinkMode: Boolean,
         systemPrompt: String
     ): Request {
@@ -475,18 +496,40 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
                                     JSONObject().put("url", "data:${att.mimeType};base64,${att.base64Data}")
                                 )
                         )
-                    } else if (!att.extractedText.isNullOrBlank()) {
-                        parts.put(
-                            JSONObject()
-                                .put("type", "text")
-                                .put("text", "[Attached file: ${att.fileName}]\n${att.extractedText}")
-                        )
                     } else {
-                        parts.put(
-                            JSONObject()
-                                .put("type", "text")
-                                .put("text", "[Attached file: ${att.fileName} (${att.mimeType})]")
-                        )
+                        val hasExtracted = !att.extractedText.isNullOrBlank()
+                        if (hasExtracted) {
+                            parts.put(
+                                JSONObject()
+                                    .put("type", "text")
+                                    .put("text", "[Attached file: ${att.fileName}]\n${att.extractedText}")
+                            )
+                        }
+                        if (att.pageImagesBase64.isNotEmpty()) {
+                            if (!hasExtracted) {
+                                parts.put(
+                                    JSONObject()
+                                        .put("type", "text")
+                                        .put("text", "[Attached PDF pages for ${att.fileName}]")
+                                )
+                            }
+                            att.pageImagesBase64.forEach { pageB64 ->
+                                parts.put(
+                                    JSONObject()
+                                        .put("type", "image_url")
+                                        .put(
+                                            "image_url",
+                                            JSONObject().put("url", "data:image/jpeg;base64,$pageB64")
+                                        )
+                                )
+                            }
+                        } else if (!hasExtracted) {
+                            parts.put(
+                                JSONObject()
+                                    .put("type", "text")
+                                    .put("text", "[Attached file: ${att.fileName} (${att.mimeType}) — no extractable text]")
+                            )
+                        }
                     }
                 }
                 messages.put(JSONObject().put("role", role).put("content", parts))
@@ -498,12 +541,20 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
             .put("stream", true)
             .put("messages", messages)
 
-        if (thinkMode) {
+        if (supportsThinking) {
             val lower = modelId.lowercase(Locale.ROOT)
-            if (lower.startsWith("o1") || lower.startsWith("o3") || lower.startsWith("o4") || lower.contains("gpt-5")) {
-                payload.put("reasoning_effort", "medium")
-            } else if (providerType == ProviderType.OPENROUTER) {
-                payload.put("include_reasoning", true)
+            val isReasoningEffortModel = lower.startsWith("o1") || lower.startsWith("o3") ||
+                lower.startsWith("o4") || lower.contains("gpt-5") || lower.contains("gpt-6")
+            if (providerType == ProviderType.OPENROUTER) {
+                if (thinkMode) {
+                    payload.put("include_reasoning", true)
+                    payload.put("reasoning", JSONObject().put("effort", "medium"))
+                } else {
+                    payload.put("include_reasoning", false)
+                    payload.put("reasoning", JSONObject().put("effort", "none").put("exclude", true))
+                }
+            } else if (isReasoningEffortModel) {
+                payload.put("reasoning_effort", if (thinkMode) "medium" else "low")
             }
         }
 
@@ -649,14 +700,19 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
     private fun inferVision(providerType: ProviderType, modelId: String): Boolean {
         if (providerType == ProviderType.GEMINI || providerType == ProviderType.ANTHROPIC) return true
         val id = modelId.lowercase(Locale.ROOT)
-        return id.contains("gpt-4o") ||
-            id.contains("gpt-4.1") ||
+        return id.contains("gpt-4") ||
             id.contains("gpt-5") ||
+            id.contains("gpt-6") ||
+            id.contains("luna") ||
+            id.startsWith("o1") ||
+            id.startsWith("o3") ||
+            id.startsWith("o4") ||
             id.contains("vision") ||
             id.contains("vl") ||
             id.contains("pixtral") ||
             id.contains("claude") ||
             id.contains("gemini") ||
+            id.contains("qwen") ||
             id.contains("llama-4") ||
             id.contains("llama-3.2-11b") ||
             id.contains("llama-3.2-90b")

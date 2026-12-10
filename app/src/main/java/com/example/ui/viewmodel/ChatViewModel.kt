@@ -15,6 +15,7 @@ import com.example.data.model.ChatMessage
 import com.example.data.model.GroundingSource
 import com.example.data.model.LlmSkill
 import com.example.data.model.MessageRole
+import com.example.data.model.ProviderType
 import com.example.data.model.ProviderWithModels
 import com.example.data.remote.StreamEvent
 import com.example.data.repository.ChatRepository
@@ -174,7 +175,7 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
 
         val effectiveThink = (activeConv?.thinkModeEnabled ?: prefThink) &&
             (selectedModel?.supportsThinking == true)
-        val effectiveSearch = prefSearchGrounding && (selectedModel?.supportsSearchGrounding == true)
+        val effectiveSearch = prefSearchGrounding && (selectedModel != null)
 
         val trimmedStart = composer.trimStart()
         val slashToken = if (trimmedStart.startsWith("/") && !trimmedStart.contains(" ") && !trimmedStart.contains("\n")) {
@@ -329,10 +330,9 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
 
     fun toggleSearchGrounding() {
         val state = uiState.value
-        val model = state.selectedModel
-        if (model == null || !model.supportsSearchGrounding) {
+        if (state.selectedModel == null) {
             viewModelScope.launch {
-                _toastEvents.emit(ChatToast.Resource(R.string.search_grounding_unsupported))
+                _toastEvents.emit(ChatToast.Resource(R.string.error_select_model_first))
             }
             return
         }
@@ -395,6 +395,38 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
         }
     }
 
+    fun suggestedBackupFileName(selectedIds: Set<String>): String {
+        val convs = uiState.value.conversations.filter { it.id in selectedIds }
+        val singleTitle = if (convs.size == 1) convs.first().title else null
+        return repository.suggestedBackupFileName(selectedIds.size, singleTitle)
+    }
+
+    fun exportConversationsToUri(context: Context, uri: Uri, selectedIds: Set<String>) {
+        if (selectedIds.isEmpty()) return
+        viewModelScope.launch {
+            repository.exportBackupToUri(context, uri, selectedIds.toList())
+                .onSuccess { count ->
+                    _toastEvents.emit(
+                        ChatToast.Text(
+                            context.resources.getQuantityString(
+                                R.plurals.backup_export_success,
+                                count,
+                                count
+                            )
+                        )
+                    )
+                }
+                .onFailure { err ->
+                    val msg = err.message
+                    if (msg.isNullOrBlank()) {
+                        _toastEvents.emit(ChatToast.Resource(R.string.backup_export_failed))
+                    } else {
+                        _toastEvents.emit(ChatToast.Text(msg))
+                    }
+                }
+        }
+    }
+
     fun sendMessage(overrideText: String? = null) {
         val state = uiState.value
         if (state.isGenerating) return
@@ -436,6 +468,7 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
 
         streamingJob = viewModelScope.launch {
             _isGenerating.value = true
+            val isNewConv = state.activeConversationId == null
             val convId = state.activeConversationId ?: run {
                 val title = buildConversationTitle(effectiveText, attachments, invokedSkill)
                 val created = repository.createConversation(
@@ -444,7 +477,6 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
                     modelId = model.modelId,
                     thinkMode = state.thinkModeEnabled
                 )
-                _activeConversationId.value = created.id
                 created.id
             }
 
@@ -458,6 +490,9 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
                 createdAt = System.currentTimeMillis()
             )
             repository.saveMessage(userMsg)
+            if (isNewConv) {
+                _activeConversationId.value = convId
+            }
 
             val historyForCall = state.messages.filter { !it.isStreaming && it.errorMessage == null } + userMsg
 
@@ -538,6 +573,10 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
         val accSources = linkedMapOf<String, GroundingSource>()
         var errorMsg: String? = null
 
+        val shouldWebSearch = searchGrounding &&
+            provider.providerType != ProviderType.GEMINI &&
+            latestUserText.isNotBlank()
+
         _streamingMessage.value = ChatMessage(
             id = assistantId,
             conversationId = conversationId,
@@ -547,8 +586,9 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
             modelId = model.displayName,
             providerName = provider.name,
             isStreaming = true,
-            isThinkingStreaming = !researchMode && thinkMode && model.supportsThinking,
+            isThinkingStreaming = !researchMode && !shouldWebSearch && thinkMode && model.supportsThinking,
             isResearchSearching = researchMode,
+            isWebSearching = !researchMode && shouldWebSearch,
             createdAt = createdAt
         )
 
@@ -565,7 +605,7 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
                 if (researchContext != null) {
                     researchContext.groundingSources.forEach { src -> accSources[src.url] = src }
                     if (researchContext.promptBlock.isNotBlank()) {
-                        effectiveSystemPrompt = listOf(systemPrompt.trim(), researchContext.promptBlock)
+                        effectiveSystemPrompt = listOf(effectiveSystemPrompt.trim(), researchContext.promptBlock)
                             .filter { it.isNotBlank() }
                             .joinToString("\n\n")
                     }
@@ -574,6 +614,32 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
                     it?.copy(
                         groundingSources = accSources.values.toList(),
                         isResearchSearching = false,
+                        isWebSearching = shouldWebSearch,
+                        isThinkingStreaming = !shouldWebSearch && thinkMode && model.supportsThinking
+                    )
+                }
+            }
+
+            if (shouldWebSearch) {
+                val webContext = try {
+                    repository.searchWeb(latestUserText)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (webContext != null) {
+                    webContext.groundingSources.forEach { src -> accSources[src.url] = src }
+                    if (webContext.promptBlock.isNotBlank()) {
+                        effectiveSystemPrompt = listOf(effectiveSystemPrompt.trim(), webContext.promptBlock)
+                            .filter { it.isNotBlank() }
+                            .joinToString("\n\n")
+                    }
+                }
+                _streamingMessage.update {
+                    it?.copy(
+                        groundingSources = accSources.values.toList(),
+                        isWebSearching = false,
                         isThinkingStreaming = thinkMode && model.supportsThinking
                     )
                 }
@@ -597,7 +663,8 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
                             it?.copy(
                                 thinkingContent = accThinking,
                                 isThinkingStreaming = true,
-                                isResearchSearching = false
+                                isResearchSearching = false,
+                                isWebSearching = false
                             )
                         }
                     }
@@ -607,7 +674,8 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
                             it?.copy(
                                 content = accContent,
                                 isThinkingStreaming = false,
-                                isResearchSearching = false
+                                isResearchSearching = false,
+                                isWebSearching = false
                             )
                         }
                     }

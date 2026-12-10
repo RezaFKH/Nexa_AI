@@ -1,5 +1,15 @@
 package com.example.data.repository
 
+import android.content.Context
+import android.net.Uri
+import com.example.data.backup.BackupConversationEntry
+import com.example.data.backup.BackupConversationMetadata
+import com.example.data.backup.BackupMessageEntry
+import com.example.data.backup.ConversationBackupManager
+import com.example.data.backup.NexaConversationBackup
+import com.example.data.backup.ParsedBackupPreview
+import com.example.data.backup.RestoreConflictMode
+import com.example.data.backup.RestoreSummary
 import com.example.data.local.ConversationDao
 import com.example.data.local.ConversationEntity
 import com.example.data.local.MessageDao
@@ -25,12 +35,16 @@ import com.example.data.remote.BackendApiClient
 import com.example.data.remote.LlmGateway
 import com.example.data.remote.ResearchContext
 import com.example.data.remote.StreamEvent
+import com.example.data.remote.WebSearchClient
+import com.example.data.remote.WebSearchContext
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 class ChatRepository(
@@ -42,12 +56,14 @@ class ChatRepository(
     private val llmGateway: LlmGateway,
     private val academicResearchClient: AcademicResearchClient,
     private val backendApiClient: BackendApiClient,
-    private val moshi: Moshi
+    private val moshi: Moshi,
+    private val webSearchClient: WebSearchClient = WebSearchClient(okhttp3.OkHttpClient())
 ) {
     private val attachmentListType = Types.newParameterizedType(List::class.java, ChatAttachment::class.java)
     private val attachmentAdapter = moshi.adapter<List<ChatAttachment>>(attachmentListType)
     private val groundingListType = Types.newParameterizedType(List::class.java, GroundingSource::class.java)
     private val groundingAdapter = moshi.adapter<List<GroundingSource>>(groundingListType)
+    private val backupManager = ConversationBackupManager(moshi)
 
     fun observeProvidersWithModels(): Flow<List<ProviderWithModels>> =
         providerDao.observeProvidersWithModels().map { list ->
@@ -139,6 +155,9 @@ class ChatRepository(
 
     suspend fun searchAcademicResearch(query: String): ResearchContext =
         academicResearchClient.search(query)
+
+    suspend fun searchWeb(query: String): WebSearchContext =
+        webSearchClient.search(query)
 
     private fun escapeSqlLike(raw: String): String =
         raw.replace("\\", "\\\\")
@@ -573,7 +592,11 @@ class ChatRepository(
     suspend fun saveMessage(message: ChatMessage, updateConversationPreview: Boolean = true) {
         // Store lightweight attachment metadata (keep uriString & fileName/mimeType, strip huge base64 for DB compactness)
         val storedAttachments = message.attachments.map {
-            it.copy(base64Data = null, extractedText = it.extractedText?.take(500))
+            it.copy(
+                base64Data = null,
+                pageImagesBase64 = emptyList(),
+                extractedText = it.extractedText?.take(24_000)
+            )
         }
         messageDao.upsertMessage(
             MessageEntity(
@@ -710,5 +733,244 @@ class ChatRepository(
         }
 
         return Result.success("${health.getOrThrow()} • Synced ${remoteProviders.size} providers, ${remoteChats.size} chats & ${remoteSkills.size} skills")
+    }
+
+    fun observeConversationMessageCounts(): Flow<Map<String, Int>> =
+        messageDao.observeMessageCounts().map { rows ->
+            rows.associate { it.conversationId to it.messageCount }
+        }
+
+    fun suggestedBackupFileName(selectedCount: Int, singleTitle: String? = null): String =
+        backupManager.suggestedFileName(selectedCount, singleTitle)
+
+    suspend fun buildBackupForConversations(conversationIds: List<String>): Result<NexaConversationBackup> {
+        val uniqueIds = conversationIds.filter { it.isNotBlank() }.distinct()
+        if (uniqueIds.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Select at least one conversation to back up."))
+        }
+        val conversations = conversationDao.getConversationsByIds(uniqueIds)
+            .sortedWith(
+                compareByDescending<ConversationEntity> { it.isPinned }
+                    .thenByDescending { it.updatedAt }
+            )
+        if (conversations.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Selected conversations were not found."))
+        }
+        val messagesByConv = messageDao.getMessagesForConversationsOnce(uniqueIds)
+            .groupBy { it.conversationId }
+
+        val entries = conversations.map { conv ->
+            val msgs = messagesByConv[conv.id].orEmpty().map { m ->
+                val attachments = runCatching {
+                    attachmentAdapter.fromJson(m.attachmentsJson).orEmpty()
+                }.getOrDefault(emptyList()).map { att ->
+                    att.copy(
+                        base64Data = null,
+                        pageImagesBase64 = emptyList(),
+                        extractedText = att.extractedText?.take(24_000)
+                    )
+                }
+                val sources = runCatching {
+                    groundingAdapter.fromJson(m.groundingSourcesJson).orEmpty()
+                }.getOrDefault(emptyList())
+
+                BackupMessageEntry(
+                    id = m.id,
+                    role = m.role,
+                    content = m.content,
+                    thinkingContent = m.thinkingContent,
+                    modelId = m.modelId,
+                    providerName = m.providerName,
+                    skillCommand = m.skillCommand,
+                    attachments = attachments,
+                    groundingSources = sources,
+                    errorMessage = m.errorMessage,
+                    createdAt = m.createdAt
+                )
+            }
+            BackupConversationEntry(
+                conversation = BackupConversationMetadata(
+                    id = conv.id,
+                    title = conv.title,
+                    providerId = conv.providerId,
+                    modelId = conv.modelId,
+                    thinkModeEnabled = conv.thinkModeEnabled,
+                    isPinned = conv.isPinned,
+                    createdAt = conv.createdAt,
+                    updatedAt = conv.updatedAt,
+                    previewText = conv.previewText
+                ),
+                messages = msgs
+            )
+        }
+
+        return Result.success(
+            NexaConversationBackup(
+                exportedAt = System.currentTimeMillis(),
+                conversations = entries
+            )
+        )
+    }
+
+    suspend fun exportBackupToUri(
+        context: Context,
+        uri: Uri,
+        conversationIds: List<String>
+    ): Result<Int> {
+        val backupResult = buildBackupForConversations(conversationIds)
+        if (backupResult.isFailure) {
+            return Result.failure(backupResult.exceptionOrNull() ?: Exception("Failed to prepare backup"))
+        }
+        val backup = backupResult.getOrThrow()
+        val json = backupManager.encodeBackup(backup)
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val out = context.contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("Could not open backup destination for writing.")
+                out.use { stream ->
+                    stream.write(json.toByteArray(Charsets.UTF_8))
+                    stream.flush()
+                }
+                backup.conversations.size
+            }
+        }
+    }
+
+    suspend fun inspectBackupFromUri(
+        context: Context,
+        uri: Uri
+    ): Result<ParsedBackupPreview> {
+        val rawJsonResult = withContext(Dispatchers.IO) {
+            runCatching {
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("Could not open selected backup file.")
+                input.use { stream ->
+                    val bytes = stream.readBytes()
+                    if (bytes.size > 50 * 1024 * 1024) {
+                        throw IllegalArgumentException("Backup file is too large (max 50 MB).")
+                    }
+                    bytes.toString(Charsets.UTF_8)
+                }
+            }
+        }
+        if (rawJsonResult.isFailure) {
+            return Result.failure(rawJsonResult.exceptionOrNull() ?: Exception("Could not read file"))
+        }
+
+        val decoded = backupManager.decodeBackup(rawJsonResult.getOrThrow())
+        if (decoded.isFailure) {
+            return Result.failure(decoded.exceptionOrNull() ?: Exception("Invalid backup file"))
+        }
+        val backup = decoded.getOrThrow()
+        val ids = backup.conversations.map { it.conversation.id }
+        val existingIds = if (ids.isEmpty()) emptySet() else conversationDao.getExistingIds(ids).toSet()
+        return Result.success(ParsedBackupPreview(backup = backup, existingConversationIds = existingIds))
+    }
+
+    suspend fun restoreBackupEntries(
+        entries: List<BackupConversationEntry>,
+        conflictMode: RestoreConflictMode,
+        copyTitleSuffix: String = "(Restored)"
+    ): Result<RestoreSummary> {
+        if (entries.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Select at least one conversation to restore."))
+        }
+        return runCatching {
+            val ids = entries.map { it.conversation.id }.distinct()
+            val existingIds = if (ids.isEmpty()) emptySet() else conversationDao.getExistingIds(ids).toSet()
+
+            var restoredCount = 0
+            var skippedCount = 0
+            var restoredMessages = 0
+
+            for (entry in entries) {
+                val meta = entry.conversation
+                val exists = meta.id in existingIds
+                if (exists && conflictMode == RestoreConflictMode.SKIP_EXISTING) {
+                    skippedCount++
+                    continue
+                }
+
+                val targetConvId: String
+                val targetTitle: String
+                if (exists && conflictMode == RestoreConflictMode.KEEP_AS_COPY) {
+                    targetConvId = UUID.randomUUID().toString()
+                    targetTitle = "${meta.title.ifBlank { "Conversation" }} $copyTitleSuffix".trim()
+                } else {
+                    targetConvId = meta.id
+                    targetTitle = meta.title.ifBlank { "Conversation" }
+                    if (exists && conflictMode == RestoreConflictMode.OVERWRITE_EXISTING) {
+                        messageDao.deleteMessagesForConversation(targetConvId)
+                    }
+                }
+
+                val fallbackPreview = entry.messages.lastOrNull()?.content
+                    ?.replace("\n", " ")
+                    ?.trim()
+                    ?.take(90)
+                    .orEmpty()
+
+                val now = System.currentTimeMillis()
+                conversationDao.upsertConversation(
+                    ConversationEntity(
+                        id = targetConvId,
+                        title = targetTitle,
+                        providerId = meta.providerId,
+                        modelId = meta.modelId,
+                        thinkModeEnabled = meta.thinkModeEnabled,
+                        isPinned = meta.isPinned,
+                        createdAt = if (meta.createdAt > 0L) meta.createdAt else now,
+                        updatedAt = if (meta.updatedAt > 0L) meta.updatedAt else now,
+                        previewText = meta.previewText.ifBlank { fallbackPreview }
+                    )
+                )
+
+                val msgEntities = entry.messages.mapIndexed { idx, m ->
+                    val normalizedRole = if (m.role.equals("USER", ignoreCase = true)) {
+                        MessageRole.USER.name
+                    } else {
+                        MessageRole.ASSISTANT.name
+                    }
+                    val targetMsgId = if (exists && conflictMode == RestoreConflictMode.KEEP_AS_COPY) {
+                        UUID.randomUUID().toString()
+                    } else {
+                        m.id.ifBlank { UUID.randomUUID().toString() }
+                    }
+                    MessageEntity(
+                        id = targetMsgId,
+                        conversationId = targetConvId,
+                        role = normalizedRole,
+                        content = m.content,
+                        thinkingContent = m.thinkingContent,
+                        modelId = m.modelId,
+                        providerName = m.providerName,
+                        skillCommand = m.skillCommand,
+                        attachmentsJson = attachmentAdapter.toJson(
+                            m.attachments.map {
+                                it.copy(
+                                    base64Data = null,
+                                    pageImagesBase64 = emptyList(),
+                                    extractedText = it.extractedText?.take(24_000)
+                                )
+                            }
+                        ),
+                        groundingSourcesJson = groundingAdapter.toJson(m.groundingSources),
+                        errorMessage = m.errorMessage,
+                        createdAt = if (m.createdAt > 0L) m.createdAt else now + idx
+                    )
+                }
+                if (msgEntities.isNotEmpty()) {
+                    messageDao.upsertMessages(msgEntities)
+                }
+                restoredCount++
+                restoredMessages += msgEntities.size
+            }
+
+            RestoreSummary(
+                restoredCount = restoredCount,
+                skippedCount = skippedCount,
+                messageCount = restoredMessages
+            )
+        }
     }
 }

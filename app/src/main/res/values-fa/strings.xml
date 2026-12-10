@@ -13,6 +13,7 @@
     <string name="think_mode_unsupported">مدل انتخاب‌شده از حالت تفکر پشتیبانی نمی‌کند. یک مدل استدلالگر انتخاب کنید.</string>
     <string name="search_grounding_label">جستجوی وب</string>
     <string name="search_grounding_unsupported">جستجوی گوگل برای مدل‌های Gemini (مانند gemini-4-hydrogen) در دسترس است.</string>
+    <string name="web_searching_status">در حال جستجو در وب…</string>
     <string name="research_mode_label">پژوهش</string>
     <string name="research_searching_status">در حال جستجو در arXiv و Google Scholar…</string>
     <string name="search_sources_title">منابع و استنادات</string>
@@ -125,4 +126,39 @@
     <string name="context_window_title">پنجره متن (Context)</string>
     <string name="context_window_desc">حجم استفاده شده از پنجره متن: %1$s از %2$s توکن</string>
     <string name="context_window_usage_detail">\u2066%1$s / %2$s\u2069 توکن (\u2066%3$s%%\u2069)</string>
+    <string name="backup_restore_title">پشتیبان‌گیری و بازیابی گفتگوها</string>
+    <string name="backup_restore_desc">از گفتگوهای انتخاب‌شده خروجی JSON بگیرید یا فایل پشتیبان را هر زمان بازیابی کنید.</string>
+    <string name="backup_selected_cta">پشتیبان‌گیری</string>
+    <string name="restore_backup_cta">بازیابی پشتیبان</string>
+    <string name="backup_sheet_title">انتخاب گفتگوها برای پشتیبان‌گیری</string>
+    <string name="select_all_action">انتخاب همه</string>
+    <string name="deselect_all_action">پاک کردن</string>
+    <string name="selected_count_label">%1$d مورد انتخاب شده</string>
+    <string name="export_backup_button">پشتیبان‌گیری (%1$d)</string>
+    <string name="backup_chat_action">پشتیبان‌گیری از این گفتگو</string>
+    <string name="select_chats_to_backup">انتخاب گفتگوها برای پشتیبان‌گیری</string>
+    <string name="restore_sheet_title">بازیابی گفتگوها</string>
+    <string name="restore_sheet_subtitle">تاریخ پشتیبان: %1$s • گفتگوهای مورد نظر را انتخاب کنید</string>
+    <string name="restore_exists_badge">از قبل موجود است</string>
+    <string name="restore_conflict_label">در صورت تکراری بودن گفتگو:</string>
+    <string name="restore_conflict_overwrite">به‌روزرسانی قبلی</string>
+    <string name="restore_conflict_copy">افزودن به عنوان کپی</string>
+    <string name="restore_conflict_skip">رد کردن تکراری‌ها</string>
+    <string name="restore_confirm_button">بازیابی (%1$d)</string>
+    <string name="restored_title_suffix">(بازیابی‌شده)</string>
+    <string name="backup_export_failed">خطا در ایجاد فایل پشتیبان گفتگوها.</string>
+    <string name="restore_invalid_file">فایل انتخاب‌شده یک پشتیبان معتبر NexaAI نیست.</string>
+    <string name="restore_failed">بازیابی گفتگوها ناموفق بود.</string>
+    <plurals name="backup_export_success">
+        <item quantity="one">%1$d گفتگو با موفقیت پشتیبان‌گیری شد.</item>
+        <item quantity="other">%1$d گفتگو با موفقیت پشتیبان‌گیری شد.</item>
+    </plurals>
+    <plurals name="restore_success_summary">
+        <item quantity="one">%1$d گفتگو (%2$d پیام) بازیابی شد.</item>
+        <item quantity="other">%1$d گفتگو (%2$d پیام) بازیابی شد.</item>
+    </plurals>
+    <plurals name="message_count_label">
+        <item quantity="one">%1$d پیام</item>
+        <item quantity="other">%1$d پیام</item>
+    </plurals>
 </resources>

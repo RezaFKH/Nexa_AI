@@ -1,13 +1,17 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -24,8 +28,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
@@ -33,8 +40,10 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -76,12 +85,15 @@ fun ChatDrawerContent(
     onRenameConversation: (String, String) -> Unit,
     onTogglePin: (ChatConversation) -> Unit,
     onDeleteConversation: (String) -> Unit,
+    onBackupConversations: (Set<String>) -> Unit = {},
     onOpenSkills: () -> Unit,
     onOpenSettings: () -> Unit,
     onDrawerWidthMeasured: (Float) -> Unit = {}
 ) {
     var renamingTarget by remember { mutableStateOf<ChatConversation?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedForBackup by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     ModalDrawerSheet(
         drawerContainerColor = MaterialTheme.colorScheme.surface,
@@ -231,16 +243,101 @@ fun ChatDrawerContent(
                     )
                 }
                 if (conversations.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "${conversations.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (selectionMode) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainer
+                                )
+                                .clickable {
+                                    selectionMode = !selectionMode
+                                    if (!selectionMode) selectedForBackup = emptySet()
+                                }
+                                .testTag("drawer_select_for_backup_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (selectionMode) Icons.Rounded.Close else Icons.Rounded.Checklist,
+                                contentDescription = stringResource(R.string.select_chats_to_backup),
+                                tint = if (selectionMode) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = selectionMode && conversations.isNotEmpty()) {
+                val visibleIds = conversations.map { it.id }.toSet()
+                val allSelected = visibleIds.isNotEmpty() && visibleIds.all { it in selectedForBackup }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
+                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    TextButton(
+                        onClick = {
+                            selectedForBackup = if (allSelected) {
+                                selectedForBackup - visibleIds
+                            } else {
+                                selectedForBackup + visibleIds
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            text = "${conversations.size}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = stringResource(
+                                if (allSelected) R.string.deselect_all_action else R.string.select_all_action
+                            ),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            val ids = selectedForBackup.intersect(visibleIds).ifEmpty { selectedForBackup }
+                            if (ids.isNotEmpty()) {
+                                onBackupConversations(ids)
+                                selectionMode = false
+                                selectedForBackup = emptySet()
+                            }
+                        },
+                        enabled = selectedForBackup.isNotEmpty(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("drawer_backup_selected_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.size(4.dp))
+                        Text(
+                            text = stringResource(R.string.export_backup_button, selectedForBackup.size),
+                            style = MaterialTheme.typography.labelMedium
                         )
                     }
                 }
@@ -279,16 +376,36 @@ fun ChatDrawerContent(
                     }
                 } else {
                     items(conversations, key = { it.id }) { conv ->
+                        val isChecked = conv.id in selectedForBackup
                         ConversationHistoryRow(
                             conversation = conv,
                             matchedSnippet = matchedSnippets[conv.id],
                             isSelected = conv.id == activeConversationId,
-                            onClick = { onSelectConversation(conv.id) },
+                            selectionMode = selectionMode,
+                            isCheckedForBackup = isChecked,
+                            onClick = {
+                                if (selectionMode) {
+                                    selectedForBackup = if (isChecked) {
+                                        selectedForBackup - conv.id
+                                    } else {
+                                        selectedForBackup + conv.id
+                                    }
+                                } else {
+                                    onSelectConversation(conv.id)
+                                }
+                            },
+                            onLongPress = {
+                                if (!selectionMode) {
+                                    selectionMode = true
+                                    selectedForBackup = setOf(conv.id)
+                                }
+                            },
                             onRename = {
                                 renamingTarget = conv
                                 renameText = conv.title
                             },
                             onTogglePin = { onTogglePin(conv) },
+                            onBackupSingle = { onBackupConversations(setOf(conv.id)) },
                             onDelete = { onDeleteConversation(conv.id) },
                             modifier = Modifier.animateItem()
                         )
@@ -405,38 +522,53 @@ fun ChatDrawerContent(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ConversationHistoryRow(
     conversation: ChatConversation,
     matchedSnippet: String?,
     isSelected: Boolean,
+    selectionMode: Boolean,
+    isCheckedForBackup: Boolean,
     onClick: () -> Unit,
+    onLongPress: () -> Unit,
     onRename: () -> Unit,
     onTogglePin: () -> Unit,
+    onBackupSingle: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
+    val highlighted = if (selectionMode) isCheckedForBackup else isSelected
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(
-                if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                if (highlighted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
                 else MaterialTheme.colorScheme.surfaceContainerLow
             )
             .border(
                 width = 1.dp,
-                color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                color = if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
                 else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                 shape = RoundedCornerShape(14.dp)
             )
-            .clickable(onClick = onClick)
-            .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongPress
+            )
+            .padding(start = if (selectionMode) 4.dp else 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
+        if (selectionMode) {
+            Checkbox(
+                checked = isCheckedForBackup,
+                onCheckedChange = { onClick() }
+            )
+        }
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -512,63 +644,73 @@ private fun ConversationHistoryRow(
             }
         }
 
-        Box {
-            IconButton(
-                onClick = { menuExpanded = true },
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = stringResource(R.string.chat_actions_desc),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false }
-            ) {
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            stringResource(
-                                if (conversation.isPinned) R.string.unpin else R.string.pin_to_top
+        if (!selectionMode) {
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = stringResource(R.string.chat_actions_desc),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(
+                                    if (conversation.isPinned) R.string.unpin else R.string.pin_to_top
+                                )
                             )
-                        )
-                    },
-                    leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
-                    onClick = {
-                        menuExpanded = false
-                        onTogglePin()
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.rename_action)) },
-                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
-                    onClick = {
-                        menuExpanded = false
-                        onRename()
-                    }
-                )
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            stringResource(R.string.delete_action),
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Rounded.DeleteOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error
-                        )
-                    },
-                    onClick = {
-                        menuExpanded = false
-                        onDelete()
-                    }
-                )
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onTogglePin()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.rename_action)) },
+                        leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onRename()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.backup_chat_action)) },
+                        leadingIcon = { Icon(Icons.Rounded.Backup, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onBackupSingle()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(R.string.delete_action),
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onDelete()
+                        }
+                    )
+                }
             }
         }
     }

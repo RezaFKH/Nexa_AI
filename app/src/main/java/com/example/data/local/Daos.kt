@@ -73,6 +73,12 @@ interface ConversationDao {
     @Query("SELECT * FROM conversations WHERE id = :id LIMIT 1")
     suspend fun getConversation(id: String): ConversationEntity?
 
+    @Query("SELECT * FROM conversations WHERE id IN (:ids)")
+    suspend fun getConversationsByIds(ids: List<String>): List<ConversationEntity>
+
+    @Query("SELECT id FROM conversations WHERE id IN (:ids)")
+    suspend fun getExistingIds(ids: List<String>): List<String>
+
     @Upsert
     suspend fun upsertConversation(conversation: ConversationEntity)
 
@@ -100,6 +106,11 @@ data class ConversationMatchSnippet(
     val content: String
 )
 
+data class ConversationMessageCount(
+    val conversationId: String,
+    val messageCount: Int
+)
+
 @Dao
 interface MessageDao {
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY createdAt ASC")
@@ -116,6 +127,12 @@ interface MessageDao {
 
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY createdAt ASC")
     suspend fun getMessagesOnce(conversationId: String): List<MessageEntity>
+
+    @Query("SELECT * FROM messages WHERE conversationId IN (:conversationIds) ORDER BY createdAt ASC")
+    suspend fun getMessagesForConversationsOnce(conversationIds: List<String>): List<MessageEntity>
+
+    @Query("SELECT conversationId, COUNT(*) AS messageCount FROM messages GROUP BY conversationId")
+    fun observeMessageCounts(): Flow<List<ConversationMessageCount>>
 
     @Upsert
     suspend fun upsertMessage(message: MessageEntity)

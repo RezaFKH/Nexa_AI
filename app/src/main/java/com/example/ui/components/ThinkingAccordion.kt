@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -32,18 +33,24 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.util.BidiTextHelper
 
 @Composable
 fun ThinkingAccordion(
@@ -51,7 +58,7 @@ fun ThinkingAccordion(
     isThinkingStreaming: Boolean,
     modifier: Modifier = Modifier
 ) {
-    var expanded by rememberSaveable { mutableStateOf(isThinkingStreaming) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
 
     val pulseTransition = rememberInfiniteTransition(label = "think_pulse")
     val pulseAlpha by pulseTransition.animateFloat(
@@ -132,14 +139,35 @@ fun ThinkingAccordion(
             ),
             exit = fadeOut(tween(150)) + shrinkVertically()
         ) {
-            Text(
-                text = thinkingText,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 14.dp, end = 14.dp, bottom = 12.dp)
-            )
+            val dominantRtl = remember(thinkingText) { BidiTextHelper.hasPersianScript(thinkingText) }
+            val lines = remember(thinkingText) { thinkingText.lines() }
+            SelectionContainer {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    lines.forEach { line ->
+                        if (line.isBlank()) return@forEach
+                        val isRtl = BidiTextHelper.isRtlLine(line, dominantRtl)
+                        val displayLine = BidiTextHelper.isolateLtrRuns(line, isRtl)
+                        CompositionLocalProvider(
+                            LocalLayoutDirection provides BidiTextHelper.layoutDirectionFor(isRtl)
+                        ) {
+                            Text(
+                                text = displayLine,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
+                                    textAlign = TextAlign.Start
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

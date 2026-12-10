@@ -39,7 +39,8 @@ data class ChatAttachment(
     val sizeBytes: Long = 0L,
     val isImage: Boolean = false,
     val extractedText: String? = null,
-    val base64Data: String? = null
+    val base64Data: String? = null,
+    val pageImagesBase64: List<String> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
@@ -78,6 +79,7 @@ data class ChatMessage(
     val isStreaming: Boolean = false,
     val isThinkingStreaming: Boolean = false,
     val isResearchSearching: Boolean = false,
+    val isWebSearching: Boolean = false,
     val errorMessage: String? = null,
     val createdAt: Long = System.currentTimeMillis()
 )

@@ -15,6 +15,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -76,9 +77,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -114,6 +118,13 @@ fun ChatScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var showModelSheet by remember { mutableStateOf(false) }
 
+    val listFocusManager = LocalFocusManager.current
+    val softwareKeyboard = LocalSoftwareKeyboardController.current
+    val dismissKeyboard: () -> Unit = {
+        listFocusManager.clearFocus(force = true)
+        softwareKeyboard?.hide()
+    }
+
     LaunchedEffect(Unit) {
         viewModel.toastEvents.collect { toast ->
             val msg = when (toast) {
@@ -130,6 +141,17 @@ fun ChatScreen(
         viewModel.addAttachments(context, uris)
     }
 
+    var pendingBackupIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val drawerBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val ids = pendingBackupIds
+        pendingBackupIds = emptySet()
+        if (uri != null && ids.isNotEmpty()) {
+            viewModel.exportConversationsToUri(context, uri, ids)
+        }
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isExpanded = maxWidth >= 840.dp
         var drawerWidthPx by remember { mutableFloatStateOf(0f) }
@@ -140,6 +162,7 @@ fun ChatScreen(
         }
 
         val navigateAfterDrawer: (() -> Unit) -> Unit = { navigate ->
+            dismissKeyboard()
             if (!isExpanded && drawerState.isOpen) {
                 scope.launch {
                     drawerState.close()
@@ -160,6 +183,7 @@ fun ChatScreen(
                 backendEnabled = state.backendEnabled,
                 onSearchChange = viewModel::onSearchQueryChange,
                 onNewChat = {
+                    dismissKeyboard()
                     if (!isExpanded) {
                         scope.launch {
                             drawerState.close()
@@ -170,6 +194,7 @@ fun ChatScreen(
                     }
                 },
                 onSelectConversation = { id ->
+                    dismissKeyboard()
                     if (!isExpanded) {
                         scope.launch {
                             drawerState.close()
@@ -182,6 +207,13 @@ fun ChatScreen(
                 onRenameConversation = viewModel::renameConversation,
                 onTogglePin = viewModel::togglePinConversation,
                 onDeleteConversation = viewModel::deleteConversation,
+                onBackupConversations = { selectedIds ->
+                    dismissKeyboard()
+                    if (selectedIds.isNotEmpty()) {
+                        pendingBackupIds = selectedIds
+                        drawerBackupLauncher.launch(viewModel.suggestedBackupFileName(selectedIds))
+                    }
+                },
                 onOpenSkills = { navigateAfterDrawer(onOpenSkills) },
                 onOpenSettings = { navigateAfterDrawer { onOpenSettings(false) } },
                 onDrawerWidthMeasured = { measured ->
@@ -195,13 +227,26 @@ fun ChatScreen(
                 state = state,
                 isExpanded = isExpanded,
                 snackbarHostState = snackbarHostState,
-                onOpenDrawer = { scope.launch { drawerState.open() } },
-                onOpenModelSheet = { showModelSheet = true },
-                onNewChat = viewModel::startNewChat,
+                onClearFocus = dismissKeyboard,
+                onOpenDrawer = {
+                    dismissKeyboard()
+                    scope.launch { drawerState.open() }
+                },
+                onOpenModelSheet = {
+                    dismissKeyboard()
+                    showModelSheet = true
+                },
+                onNewChat = {
+                    dismissKeyboard()
+                    viewModel.startNewChat()
+                },
                 onComposerTextChange = viewModel::onComposerTextChange,
                 onSelectSlashSkill = viewModel::selectSlashSkill,
                 onClearActiveSkill = viewModel::clearActiveSkill,
-                onOpenSkills = onOpenSkills,
+                onOpenSkills = {
+                    dismissKeyboard()
+                    onOpenSkills()
+                },
                 onPickFile = {
                     filePickerLauncher.launch(
                         arrayOf(
@@ -279,6 +324,7 @@ private fun ChatWorkspace(
     state: ChatUiState,
     isExpanded: Boolean,
     snackbarHostState: SnackbarHostState,
+    onClearFocus: () -> Unit,
     onOpenDrawer: () -> Unit,
     onOpenModelSheet: () -> Unit,
     onNewChat: () -> Unit,
@@ -299,13 +345,19 @@ private fun ChatWorkspace(
 ) {
     val listState = rememberLazyListState()
 
+    LaunchedEffect(state.activeConversationId, state.messages.size) {
+        if (state.messages.isNotEmpty() && !listState.isScrollInProgress) {
+            listState.animateScrollToItem(state.messages.lastIndex)
+        }
+    }
+
     LaunchedEffect(
-        state.messages.size,
+        state.isGenerating,
         state.messages.lastOrNull()?.content?.length,
         state.messages.lastOrNull()?.thinkingContent?.length
     ) {
-        if (state.messages.isNotEmpty()) {
-            listState.animateScrollToItem(state.messages.lastIndex)
+        if (state.isGenerating && state.messages.isNotEmpty() && !listState.isScrollInProgress) {
+            listState.scrollToItem(state.messages.lastIndex, 100_000)
         }
     }
 
@@ -319,8 +371,8 @@ private fun ChatWorkspace(
                 providerName = state.selectedProvider?.name,
                 providerColor = state.selectedProvider?.providerType?.badgeColor,
                 modelName = state.selectedModel?.displayName,
-                supportsThinking = state.selectedModel?.supportsThinking == true,
-                supportsSearchGrounding = state.selectedModel?.supportsSearchGrounding == true,
+                thinkModeActive = state.thinkModeEnabled,
+                searchGroundingActive = state.searchGroundingEnabled && state.selectedModel != null,
                 researchModeEnabled = state.researchModeEnabled,
                 backendEnabled = state.backendEnabled,
                 onOpenDrawer = onOpenDrawer,
@@ -368,7 +420,10 @@ private fun ChatWorkspace(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { onClearFocus() })
+                },
             contentAlignment = Alignment.TopCenter
         ) {
             AnimatedContent(
@@ -397,7 +452,6 @@ private fun ChatWorkspace(
                         backendEnabled = state.backendEnabled,
                         skills = state.skills,
                         onOpenProviders = onOpenProviders,
-                        onOpenModelSheet = onOpenModelSheet,
                         onSelectSkill = onSelectSlashSkill,
                         onQuickPrompt = onQuickPrompt
                     )
@@ -416,8 +470,7 @@ private fun ChatWorkspace(
                             MessageBubble(
                                 message = msg,
                                 isLastAssistant = msg.id == lastAssistantId,
-                                onRegenerate = onRegenerate,
-                                modifier = Modifier.animateItem()
+                                onRegenerate = onRegenerate
                             )
                         }
                     }
@@ -433,8 +486,8 @@ private fun ChatTopBar(
     providerName: String?,
     providerColor: Color?,
     modelName: String?,
-    supportsThinking: Boolean,
-    supportsSearchGrounding: Boolean,
+    thinkModeActive: Boolean,
+    searchGroundingActive: Boolean,
     researchModeEnabled: Boolean,
     backendEnabled: Boolean,
     onOpenDrawer: () -> Unit,
@@ -502,7 +555,7 @@ private fun ChatTopBar(
                     )
                 }
             }
-            if (supportsThinking) {
+            if (thinkModeActive) {
                 Icon(
                     imageVector = Icons.Rounded.Psychology,
                     contentDescription = stringResource(R.string.think_mode_label),
@@ -510,7 +563,7 @@ private fun ChatTopBar(
                     modifier = Modifier.size(16.dp)
                 )
             }
-            if (supportsSearchGrounding) {
+            if (searchGroundingActive) {
                 Icon(
                     imageVector = Icons.Rounded.Public,
                     contentDescription = stringResource(R.string.search_grounding_label),
@@ -565,7 +618,6 @@ private fun ChatWelcomeCanvas(
     backendEnabled: Boolean,
     skills: List<LlmSkill>,
     onOpenProviders: () -> Unit,
-    onOpenModelSheet: () -> Unit,
     onSelectSkill: (LlmSkill) -> Unit,
     onQuickPrompt: (String) -> Unit
 ) {
@@ -761,23 +813,11 @@ private fun ChatWelcomeCanvas(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.quick_prompts_title),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = stringResource(R.string.switch_model_action),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clickable(onClick = onOpenModelSheet)
-                    )
-                }
+                Text(
+                    text = stringResource(R.string.quick_prompts_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)

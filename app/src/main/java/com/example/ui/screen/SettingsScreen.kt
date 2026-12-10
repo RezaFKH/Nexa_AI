@@ -1,5 +1,8 @@
 package com.example.ui.screen
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -53,7 +56,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.AiProvider
 import com.example.ui.components.ApiKeysAndModelsSection
+import com.example.ui.components.BackupAndRestoreCard
 import com.example.ui.components.ProviderEditorBottomSheet
+import com.example.ui.components.RestorePreviewBottomSheet
+import com.example.ui.components.SelectBackupConversationsSheet
 import com.example.ui.theme.AppLanguage
 import com.example.ui.theme.ThemeMode
 import com.example.ui.viewmodel.ProvidersViewModel
@@ -78,6 +84,28 @@ fun SettingsScreen(
     var editingProviderId by rememberSaveable { mutableStateOf<String?>(null) }
     var handledLaunchAdd by rememberSaveable { mutableStateOf(false) }
 
+    var showBackupPicker by rememberSaveable { mutableStateOf(false) }
+    var pendingExportIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        val ids = pendingExportIds.toSet()
+        pendingExportIds = emptyList()
+        if (uri != null && ids.isNotEmpty()) {
+            showBackupPicker = false
+            viewModel.exportSelectedConversations(context, uri, ids)
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.inspectBackupFile(context, uri)
+        }
+    }
+
     val editingProvider: AiProvider? = remember(editingProviderId, providersState.providers) {
         editingProviderId?.let { id ->
             providersState.providers.firstOrNull { it.provider.id == id }?.provider
@@ -97,6 +125,14 @@ fun SettingsScreen(
         if (msg != null) {
             snackbarHostState.showSnackbar(msg)
             providersViewModel.clearMessages()
+        }
+    }
+
+    LaunchedEffect(state.backupNotice) {
+        val notice = state.backupNotice
+        if (notice != null) {
+            snackbarHostState.showSnackbar(notice)
+            viewModel.clearBackupNotice()
         }
     }
 
@@ -155,6 +191,16 @@ fun SettingsScreen(
                     },
                     onDeleteClick = { providerId ->
                         providersViewModel.deleteProvider(providerId)
+                    }
+                )
+
+                // Conversation Backup & Restore Card
+                BackupAndRestoreCard(
+                    conversationsCount = state.conversations.size,
+                    isBusy = state.isBackupBusy,
+                    onOpenBackupPicker = { showBackupPicker = true },
+                    onOpenRestorePicker = {
+                        importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                     }
                 )
 
@@ -326,6 +372,30 @@ fun SettingsScreen(
                 editingProviderId = null
                 providersViewModel.clearMessages()
             }
+        )
+    }
+
+    if (showBackupPicker) {
+        SelectBackupConversationsSheet(
+            conversations = state.conversations,
+            messageCounts = state.messageCounts,
+            isBusy = state.isBackupBusy,
+            onExportSelected = { selectedIds ->
+                pendingExportIds = selectedIds.toList()
+                exportBackupLauncher.launch(viewModel.suggestedBackupFileName(selectedIds))
+            },
+            onDismiss = { showBackupPicker = false }
+        )
+    }
+
+    state.pendingRestorePreview?.let { preview ->
+        RestorePreviewBottomSheet(
+            preview = preview,
+            isBusy = state.isBackupBusy,
+            onConfirmRestore = { selectedIds, conflictMode ->
+                viewModel.confirmRestore(context, selectedIds, conflictMode)
+            },
+            onDismiss = { viewModel.dismissRestorePreview() }
         )
     }
 }

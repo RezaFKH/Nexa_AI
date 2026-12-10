@@ -11,8 +11,9 @@
     <string name="composer_placeholder_no_model">Add an API key to start chatting</string>
     <string name="think_mode_label">Think</string>
     <string name="think_mode_unsupported">Current model doesn\'t support Think mode. Switch to a reasoning model.</string>
-    <string name="search_grounding_label">Search</string>
+    <string name="search_grounding_label">Web Search</string>
     <string name="search_grounding_unsupported">Google Search Grounding is available with Gemini models (such as gemini-4-hydrogen).</string>
+    <string name="web_searching_status">Searching the web…</string>
     <string name="research_mode_label">Research</string>
     <string name="research_searching_status">Searching arXiv &amp; Google Scholar…</string>
     <string name="search_sources_title">Sources &amp; Citations</string>
@@ -125,4 +126,39 @@
     <string name="context_window_title">Context Window</string>
     <string name="context_window_desc">Context window used: %1$s of %2$s tokens</string>
     <string name="context_window_usage_detail">%1$s / %2$s tokens (%3$s%%)</string>
+    <string name="backup_restore_title">Conversation Backup &amp; Restore</string>
+    <string name="backup_restore_desc">Export selected conversations as a portable JSON file or restore them anytime.</string>
+    <string name="backup_selected_cta">Back Up Chats</string>
+    <string name="restore_backup_cta">Restore Backup</string>
+    <string name="backup_sheet_title">Select Chats to Back Up</string>
+    <string name="select_all_action">Select All</string>
+    <string name="deselect_all_action">Clear</string>
+    <string name="selected_count_label">%1$d selected</string>
+    <string name="export_backup_button">Back Up (%1$d)</string>
+    <string name="backup_chat_action">Back up chat</string>
+    <string name="select_chats_to_backup">Select chats to back up</string>
+    <string name="restore_sheet_title">Restore Conversations</string>
+    <string name="restore_sheet_subtitle">Exported on %1$s • Choose which chats to restore</string>
+    <string name="restore_exists_badge">Already exists</string>
+    <string name="restore_conflict_label">When a conversation already exists:</string>
+    <string name="restore_conflict_overwrite">Update existing</string>
+    <string name="restore_conflict_copy">Import as copy</string>
+    <string name="restore_conflict_skip">Skip existing</string>
+    <string name="restore_confirm_button">Restore (%1$d)</string>
+    <string name="restored_title_suffix">(Restored)</string>
+    <string name="backup_export_failed">Failed to export conversation backup.</string>
+    <string name="restore_invalid_file">Could not read a valid NexaAI backup file.</string>
+    <string name="restore_failed">Failed to restore conversations.</string>
+    <plurals name="backup_export_success">
+        <item quantity="one">Backed up %1$d conversation successfully.</item>
+        <item quantity="other">Backed up %1$d conversations successfully.</item>
+    </plurals>
+    <plurals name="restore_success_summary">
+        <item quantity="one">Restored %1$d conversation (%2$d messages).</item>
+        <item quantity="other">Restored %1$d conversations (%2$d messages).</item>
+    </plurals>
+    <plurals name="message_count_label">
+        <item quantity="one">%1$d message</item>
+        <item quantity="other">%1$d messages</item>
+    </plurals>
 </resources>
