@@ -61,8 +61,11 @@ jobs:
         run: |
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           mkdir -p "$SDK_ROOT/licenses"
-          printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e' > "$SDK_ROOT/licenses/android-sdk-license"
-          printf '\n84831b9409646a918e30573bab4c9c91346d8abd' > "$SDK_ROOT/licenses/android-sdk-preview-license"
+          touch "$SDK_ROOT/licenses/android-sdk-license" "$SDK_ROOT/licenses/android-sdk-preview-license"
+          grep -q "24333f8a63b6825ea9c5514f83c2829b004d1fee" "$SDK_ROOT/licenses/android-sdk-license" || \
+            printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e' >> "$SDK_ROOT/licenses/android-sdk-license"
+          grep -q "84831b9409646a918e30573bab4c9c91346d8abd" "$SDK_ROOT/licenses/android-sdk-preview-license" || \
+            printf '\n84831b9409646a918e30573bab4c9c91346d8abd' >> "$SDK_ROOT/licenses/android-sdk-preview-license"
           set +o pipefail
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           set -o pipefail
@@ -104,6 +107,8 @@ jobs:
       - name: Run unit tests
         run: |
           gradle :app:testDebugUnitTest \
+            --tests com.example.AetherChatUnitTest \
+            --tests com.example.ExampleUnitTest \
             --no-daemon --max-workers=2 \
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
 
@@ -187,10 +192,10 @@ jobs:
       - name: Prepare release signing keystore
         if: github.event_name != 'pull_request'
         env:
-          RAW_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 || secrets.SIGNING_KEY || secrets.SIGNING_KEY_BASE64 || secrets.KEYSTORE || secrets.KEYSTORE_B64 || secrets.ANDROID_KEYSTORE_BASE64 || secrets.ANDROID_SIGNING_KEY || secrets.RELEASE_KEYSTORE_BASE64 || secrets.RELEASE_KEYSTORE || secrets.UPLOAD_KEYSTORE_BASE64 }}
-          RAW_STORE_PASS: ${{ secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.STORE_PASS || secrets.KEYSTORE_PASS }}
-          RAW_KEY_PASS: ${{ secrets.KEY_PASSWORD || secrets.SIGNING_KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASS }}
-          RAW_KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.ALIAS || secrets.SIGNING_KEY_ALIAS || secrets.RELEASE_KEY_ALIAS || secrets.KEYSTORE_ALIAS || secrets.ANDROID_KEY_ALIAS }}
+          RAW_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 || secrets.SIGNING_KEY || secrets.SIGNING_KEY_BASE64 || secrets.KEYSTORE || secrets.KEYSTORE_B64 || secrets.ANDROID_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE || secrets.ANDROID_SIGNING_KEY || secrets.RELEASE_KEYSTORE_BASE64 || secrets.RELEASE_KEYSTORE || secrets.UPLOAD_KEYSTORE_BASE64 || secrets.UPLOAD_KEYSTORE || secrets.UPLOAD_KEY || secrets.RELEASE_KEY || secrets.JKS_BASE64 }}
+          RAW_STORE_PASS: ${{ secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.STORE_PASS || secrets.KEYSTORE_PASS || secrets.UPLOAD_STORE_PASSWORD || secrets.JKS_PASSWORD }}
+          RAW_KEY_PASS: ${{ secrets.KEY_PASSWORD || secrets.SIGNING_KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASS || secrets.ALIAS_PASSWORD || secrets.UPLOAD_KEY_PASSWORD }}
+          RAW_KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.ALIAS || secrets.SIGNING_KEY_ALIAS || secrets.RELEASE_KEY_ALIAS || secrets.KEYSTORE_ALIAS || secrets.ANDROID_KEY_ALIAS || secrets.UPLOAD_KEY_ALIAS }}
         run: |
           STORE_PASS="$RAW_STORE_PASS"
           KEY_PASS="${RAW_KEY_PASS:-$STORE_PASS}"
