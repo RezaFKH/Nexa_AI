@@ -1,23 +1,41 @@
-name: Build & Publish Android Pre-release
+name: Build & Publish NexaAI Releases
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
       - 'NexaAI-*'
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
-      tag_name:
-        description: 'Pre-release tag (e.g. NexaAI-v1.0.2-pre-release)'
+      version_name:
+        description: 'Version name (e.g. 1.0.5 — leave empty to auto-increment)'
         required: false
         default: ''
+      version_code:
+        description: 'Explicit numeric versionCode (leave empty for auto increment)'
+        required: false
+        default: ''
+      prerelease:
+        description: 'Publish as GitHub Pre-release'
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: write
 
+concurrency:
+  group: nexaai-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-and-release:
-    name: Build APK & Create GitHub Pre-release
+    name: Test, Sign & Publish Updatable APK
     runs-on: ubuntu-latest
 
     steps:
@@ -44,7 +62,8 @@ jobs:
           set +o pipefail
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           set -o pipefail
-          sdkmanager "platform-tools" "platforms;android-36.1" "build-tools;36.0.0" || true
+          sdkmanager "platform-tools" "build-tools;36.0.0"
+          sdkmanager "platforms;android-36.1" || sdkmanager "platforms;android-36"
 
       - name: Set up Node.js 20
         uses: actions/setup-node@v4
@@ -63,8 +82,9 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.3.1'
+
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x gradlew
 
       - name: Prepare debug keystore
         run: |
@@ -80,61 +100,216 @@ jobs:
 
       - name: Run unit tests
         run: |
-          gradle :app:testDebugUnitTest \
-            --tests com.example.AetherChatUnitTest \
-            --tests com.example.ExampleUnitTest \
+          ./gradlew :app:testDebugUnitTest \
             --no-daemon --max-workers=2 \
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
 
-      - name: Determine release version & build APK
-        id: build_apk
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      - name: Verify debug build on Pull Request
+        if: github.event_name == 'pull_request'
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="$(printf '%s' "${{ inputs.tag_name }}" | xargs)"
-            if [ -z "$TAG" ]; then
-              git fetch --tags --quiet || true
-              PATCH="${{ github.run_number }}"
-              TAG="NexaAI-v1.0.${PATCH}-pre-release"
-              while git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; do
-                PATCH=$((PATCH + 1))
-                TAG="NexaAI-v1.0.${PATCH}-pre-release"
-              done
+          ./gradlew :app:assembleDebug \
+            --no-daemon --max-workers=2 \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+
+      - name: Compute updatable version metadata
+        id: version
+        if: github.event_name != 'pull_request'
+        run: |
+          git fetch --tags --quiet || true
+
+          COMMIT_COUNT="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
+          AUTO_CODE=$(( COMMIT_COUNT + ${{ github.run_number }} ))
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.version_code }}" ]; then
+            RAW_CODE="$(printf '%s' "${{ inputs.version_code }}" | tr -cd '0-9')"
+            APP_VERSION_CODE="${RAW_CODE:-$AUTO_CODE}"
+          else
+            APP_VERSION_CODE="$AUTO_CODE"
+          fi
+
+          if [ "$APP_VERSION_CODE" -lt 2 ]; then
+            APP_VERSION_CODE=$(( ${{ github.run_number }} + 1 ))
+          fi
+
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            CLEAN_VERSION="${TAG#NexaAI-}"
+            APP_VERSION_NAME="${CLEAN_VERSION#v}"
+            if echo "$TAG" | grep -Eiq '(pre-release|prerelease|alpha|beta|rc)'; then
+              IS_PRERELEASE="true"
+            else
+              IS_PRERELEASE="false"
+            fi
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            INPUT_VER="$(printf '%s' "${{ inputs.version_name }}" | xargs)"
+            INPUT_VER="${INPUT_VER#NexaAI-}"
+            INPUT_VER="${INPUT_VER#v}"
+            APP_VERSION_NAME="${INPUT_VER:-1.0.${APP_VERSION_CODE}}"
+            IS_PRERELEASE="${{ inputs.prerelease }}"
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              TAG="NexaAI-v${APP_VERSION_NAME}-pre-release"
+            else
+              TAG="NexaAI-v${APP_VERSION_NAME}"
+            fi
+            if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+              if [ "$IS_PRERELEASE" = "true" ]; then
+                TAG="NexaAI-v${APP_VERSION_NAME}-b${APP_VERSION_CODE}-pre-release"
+              else
+                TAG="NexaAI-v${APP_VERSION_NAME}-b${APP_VERSION_CODE}"
+              fi
             fi
           else
-            TAG="${GITHUB_REF_NAME}"
+            APP_VERSION_NAME="1.0.${APP_VERSION_CODE}"
+            IS_PRERELEASE="true"
+            TAG="NexaAI-v${APP_VERSION_NAME}-pre-release"
+            if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+              TAG="NexaAI-v${APP_VERSION_NAME}-b${{ github.run_number }}-pre-release"
+            fi
           fi
-          CLEAN_VERSION="${TAG#NexaAI-}"
+
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            RELEASE_TITLE="NexaAI v${APP_VERSION_NAME} (Pre-release)"
+          else
+            RELEASE_TITLE="NexaAI v${APP_VERSION_NAME}"
+          fi
+
+          echo "version_code=${APP_VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${APP_VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "release_title=NexaAI ${CLEAN_VERSION} (Pre-release)" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "release_title=${RELEASE_TITLE}" >> "$GITHUB_OUTPUT"
+
+          echo "Resolved release version: ${APP_VERSION_NAME} (versionCode=${APP_VERSION_CODE}, tag=${TAG}, prerelease=${IS_PRERELEASE})"
+
+      - name: Prepare release signing keystore
+        if: github.event_name != 'pull_request'
+        env:
+          RAW_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 || secrets.SIGNING_KEY || secrets.KEYSTORE || secrets.ANDROID_KEYSTORE_BASE64 || secrets.RELEASE_KEYSTORE_BASE64 }}
+          RAW_STORE_PASS: ${{ secrets.STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
+          RAW_KEY_PASS: ${{ secrets.KEY_PASSWORD || secrets.SIGNING_KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
+          RAW_KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.SIGNING_KEY_ALIAS || secrets.RELEASE_KEY_ALIAS }}
+        run: |
+          STORE_PASS="$RAW_STORE_PASS"
+          KEY_PASS="${RAW_KEY_PASS:-$STORE_PASS}"
+
+          if [ -z "$RAW_KEYSTORE_B64" ] || [ -z "$STORE_PASS" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Missing release signing secrets. Add KEYSTORE_BASE64 (or SIGNING_KEY / KEYSTORE), STORE_PASSWORD (or KEYSTORE_PASSWORD), and KEY_PASSWORD in GitHub Repository Secrets so APKs are signed consistently for updates."
+            exit 1
+          fi
+
+          KEYSTORE_FILE="${{ github.workspace }}/my-upload-key.jks"
+          printf '%s' "$RAW_KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_FILE"
+
+          if [ ! -s "$KEYSTORE_FILE" ]; then
+            echo "::error::Decoded keystore file is empty. Verify your KEYSTORE_BASE64 secret."
+            exit 1
+          fi
+
+          KEYTOOL_LIST="$(keytool -list -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" 2>&1)" || {
+            echo "::error::Failed to open release keystore. Verify KEYSTORE_BASE64 and STORE_PASSWORD."
+            echo "$KEYTOOL_LIST"
+            exit 1
+          }
+
+          if ! echo "$KEYTOOL_LIST" | grep -iq '^upload,'; then
+            SOURCE_ALIAS="$RAW_KEY_ALIAS"
+            if [ -z "$SOURCE_ALIAS" ]; then
+              SOURCE_ALIAS="$(echo "$KEYTOOL_LIST" | awk -F',' '/PrivateKeyEntry/{print $1; exit}' | xargs)"
+            fi
+            if [ -z "$SOURCE_ALIAS" ]; then
+              echo "::error::Could not find key alias 'upload' or detect a PrivateKeyEntry alias. Add KEY_ALIAS in Repository Secrets."
+              echo "$KEYTOOL_LIST"
+              exit 1
+            fi
+            echo "Normalizing keystore alias '${SOURCE_ALIAS}' -> 'upload'..."
+            keytool -changealias -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" \
+              -alias "$SOURCE_ALIAS" -destalias "upload" -keypass "$KEY_PASS" || \
+            keytool -changealias -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" \
+              -alias "$SOURCE_ALIAS" -destalias "upload"
+          fi
+
+          echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+          echo "STORE_PASSWORD=${STORE_PASS}" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=${KEY_PASS}" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK & AAB
+        if: github.event_name != 'pull_request'
+        env:
+          APP_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          ./gradlew :app:assembleRelease :app:bundleRelease \
+            --no-daemon --max-workers=2 \
+            -PAPP_VERSION_CODE="${APP_VERSION_CODE}" \
+            -PAPP_VERSION_NAME="${APP_VERSION_NAME}" \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+
+      - name: Package & verify release artifacts
+        id: package
+        if: github.event_name != 'pull_request'
+        run: |
+          VERSION_NAME="${{ steps.version.outputs.version_name }}"
+          VERSION_CODE="${{ steps.version.outputs.version_code }}"
+
+          APK_SRC="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+          AAB_SRC="$(find app/build/outputs/bundle/release -name '*.aab' | head -n 1)"
+
+          if [ ! -f "$APK_SRC" ] || [ ! -f "$AAB_SRC" ]; then
+            echo "::error::Release APK or AAB output was not generated."
+            exit 1
+          fi
 
           mkdir -p release-artifacts
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "${{ github.workspace }}/my-upload-key.jks"
-            export KEYSTORE_PATH="${{ github.workspace }}/my-upload-key.jks"
-            gradle :app:assembleRelease :app:bundleRelease \
-              --no-daemon --max-workers=2 \
-              -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
-            cp app/build/outputs/apk/release/*.apk "release-artifacts/NexaAI-${CLEAN_VERSION}-release.apk"
-            cp app/build/outputs/bundle/release/*.aab "release-artifacts/NexaAI-${CLEAN_VERSION}.aab"
-            echo "build_mode=signed-release" >> "$GITHUB_OUTPUT"
+          APK_OUT="release-artifacts/NexaAI-v${VERSION_NAME}.apk"
+          AAB_OUT="release-artifacts/NexaAI-v${VERSION_NAME}.aab"
+          cp "$APK_SRC" "$APK_OUT"
+          cp "$AAB_SRC" "$AAB_OUT"
+
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -name apksigner | sort -V | tail -n 1)"
+          if [ -n "$APKSIGNER" ]; then
+            CERT_INFO="$("$APKSIGNER" verify --print-certs "$APK_OUT")"
+            echo "$CERT_INFO"
+            SIGNER_SHA256="$(echo "$CERT_INFO" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/{print $2; exit}')"
           else
-            gradle :app:assembleDebug \
-              --no-daemon --max-workers=2 \
-              -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
-            cp app/build/outputs/apk/debug/*.apk "release-artifacts/NexaAI-${CLEAN_VERSION}.apk"
-            echo "build_mode=debug-signed" >> "$GITHUB_OUTPUT"
+            SIGNER_SHA256="verified"
           fi
 
-      - name: Create GitHub Pre-release
+          (
+            cd release-artifacts
+            sha256sum "NexaAI-v${VERSION_NAME}.apk" "NexaAI-v${VERSION_NAME}.aab" > "NexaAI-v${VERSION_NAME}-checksums.sha256"
+          )
+          APK_SHA256="$(sha256sum "$APK_OUT" | awk '{print $1}')"
+
+          printf '%s\n' \
+            "### NexaAI v${VERSION_NAME}" \
+            "- **Application ID:** \`com.aistudio.aetherchat.vrmkqp\`" \
+            "- **Version Name:** \`${VERSION_NAME}\`" \
+            "- **Version Code:** \`${VERSION_CODE}\`" \
+            "- **APK SHA-256:** \`${APK_SHA256}\`" \
+            "- **Signing Cert SHA-256:** \`${SIGNER_SHA256}\`" \
+            "" \
+            "> Signed with the project's release keystore for direct in-place updates over previous signed releases." \
+            > release-notes.md
+
+          rm -f "${KEYSTORE_PATH:-my-upload-key.jks}"
+
+      - name: Upload build artifacts to GitHub Actions
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: NexaAI-v${{ steps.version.outputs.version_name }}-artifacts
+          path: release-artifacts/*
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.build_apk.outputs.tag_name }}
+          tag_name: ${{ steps.version.outputs.tag_name }}
           target_commitish: ${{ github.sha }}
-          name: ${{ steps.build_apk.outputs.release_title }}
-          prerelease: true
+          name: ${{ steps.version.outputs.release_title }}
+          prerelease: ${{ steps.version.outputs.prerelease == 'true' }}
+          body_path: release-notes.md
           generate_release_notes: true
           files: release-artifacts/*

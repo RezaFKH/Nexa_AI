@@ -16,8 +16,14 @@ android {
     applicationId = "com.aistudio.aetherchat.vrmkqp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode =
+      providers.gradleProperty("APP_VERSION_CODE").orNull?.toIntOrNull()
+        ?: providers.environmentVariable("APP_VERSION_CODE").orNull?.toIntOrNull()
+        ?: 1
+    versionName =
+      providers.gradleProperty("APP_VERSION_NAME").orNull?.takeIf { it.isNotBlank() }
+        ?: providers.environmentVariable("APP_VERSION_NAME").orNull?.takeIf { it.isNotBlank() }
+        ?: "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
