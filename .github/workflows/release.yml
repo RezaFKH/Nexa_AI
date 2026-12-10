@@ -192,73 +192,216 @@ jobs:
       - name: Prepare release signing keystore
         if: github.event_name != 'pull_request'
         env:
-          RAW_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 || secrets.SIGNING_KEY || secrets.SIGNING_KEY_BASE64 || secrets.KEYSTORE || secrets.KEYSTORE_B64 || secrets.ANDROID_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE || secrets.ANDROID_SIGNING_KEY || secrets.RELEASE_KEYSTORE_BASE64 || secrets.RELEASE_KEYSTORE || secrets.UPLOAD_KEYSTORE_BASE64 || secrets.UPLOAD_KEYSTORE || secrets.UPLOAD_KEY || secrets.RELEASE_KEY || secrets.JKS_BASE64 }}
-          RAW_STORE_PASS: ${{ secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.STORE_PASS || secrets.KEYSTORE_PASS || secrets.UPLOAD_STORE_PASSWORD || secrets.JKS_PASSWORD }}
-          RAW_KEY_PASS: ${{ secrets.KEY_PASSWORD || secrets.SIGNING_KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASS || secrets.ALIAS_PASSWORD || secrets.UPLOAD_KEY_PASSWORD }}
-          RAW_KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.ALIAS || secrets.SIGNING_KEY_ALIAS || secrets.RELEASE_KEY_ALIAS || secrets.KEYSTORE_ALIAS || secrets.ANDROID_KEY_ALIAS || secrets.UPLOAD_KEY_ALIAS }}
+          KS_1: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_2: ${{ secrets.SIGNING_KEY }}
+          KS_3: ${{ secrets.SIGNING_KEY_BASE64 }}
+          KS_4: ${{ secrets.KEYSTORE }}
+          KS_5: ${{ secrets.KEYSTORE_B64 }}
+          KS_6: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_7: ${{ secrets.ANDROID_KEYSTORE }}
+          KS_8: ${{ secrets.ANDROID_SIGNING_KEY }}
+          KS_9: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KS_10: ${{ secrets.RELEASE_KEYSTORE }}
+          KS_11: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          KS_12: ${{ secrets.UPLOAD_KEYSTORE }}
+          KS_13: ${{ secrets.UPLOAD_KEY }}
+          KS_14: ${{ secrets.RELEASE_KEY }}
+          KS_15: ${{ secrets.JKS_BASE64 }}
+          SP_1: ${{ secrets.STORE_PASSWORD }}
+          SP_2: ${{ secrets.KEY_STORE_PASSWORD }}
+          SP_3: ${{ secrets.KEYSTORE_PASSWORD }}
+          SP_4: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SP_5: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          SP_6: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SP_7: ${{ secrets.STORE_PASS }}
+          SP_8: ${{ secrets.KEYSTORE_PASS }}
+          SP_9: ${{ secrets.UPLOAD_STORE_PASSWORD }}
+          SP_10: ${{ secrets.JKS_PASSWORD }}
+          KP_1: ${{ secrets.KEY_PASSWORD }}
+          KP_2: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          KP_3: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          KP_4: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KP_5: ${{ secrets.KEY_PASS }}
+          KP_6: ${{ secrets.ALIAS_PASSWORD }}
+          KP_7: ${{ secrets.UPLOAD_KEY_PASSWORD }}
+          AL_1: ${{ secrets.KEY_ALIAS }}
+          AL_2: ${{ secrets.ALIAS }}
+          AL_3: ${{ secrets.SIGNING_KEY_ALIAS }}
+          AL_4: ${{ secrets.RELEASE_KEY_ALIAS }}
+          AL_5: ${{ secrets.KEYSTORE_ALIAS }}
+          AL_6: ${{ secrets.ANDROID_KEY_ALIAS }}
+          AL_7: ${{ secrets.UPLOAD_KEY_ALIAS }}
         run: |
-          STORE_PASS="$RAW_STORE_PASS"
-          KEY_PASS="${RAW_KEY_PASS:-$STORE_PASS}"
-
-          MISSING=""
-          [ -z "$RAW_KEYSTORE_B64" ] && MISSING="${MISSING} keystore(KEYSTORE_BASE64/SIGNING_KEY)"
-          [ -z "$STORE_PASS" ] && MISSING="${MISSING} store_password(STORE_PASSWORD/KEY_STORE_PASSWORD/KEYSTORE_PASSWORD)"
-          [ -z "$KEY_PASS" ] && MISSING="${MISSING} key_password(KEY_PASSWORD)"
-          if [ -n "$MISSING" ]; then
-            echo "::error::Missing release signing secrets:${MISSING}."
-            exit 1
-          fi
-
           KEYSTORE_FILE="${{ github.workspace }}/my-upload-key.jks"
           export KEYSTORE_FILE
           python3 - << 'PY'
-          import base64, os, re
-          raw = os.environ["RAW_KEYSTORE_B64"].strip()
-          if raw.startswith("data:") and "," in raw:
-              raw = raw.split(",", 1)[1]
-          raw = re.sub(r"\s+", "", raw).strip("'\"")
-          pad = (-len(raw)) % 4
-          if pad:
-              raw += "=" * pad
-          if "-" in raw or "_" in raw:
-              data = base64.urlsafe_b64decode(raw)
-          else:
-              data = base64.b64decode(raw)
-          with open(os.environ["KEYSTORE_FILE"], "wb") as f:
-              f.write(data)
+          import base64, os, re, shutil, subprocess, sys, tempfile
+
+          def collect(prefix, count):
+              vals = []
+              seen = set()
+              for i in range(1, count + 1):
+                  v = os.environ.get(f"{prefix}_{i}", "")
+                  if not v:
+                      continue
+                  for cand in (v, v.strip("\r\n"), v.strip()):
+                      if cand and cand not in seen:
+                          seen.add(cand)
+                          vals.append(cand)
+              return vals
+
+          ks_cands = collect("KS", 15)
+          sp_cands = collect("SP", 10)
+          kp_cands = collect("KP", 7)
+          al_cands = collect("AL", 7)
+
+          if not ks_cands:
+              print("::error::Missing keystore secret (expected KEYSTORE_BASE64, SIGNING_KEY, or KEYSTORE).")
+              sys.exit(1)
+          if not sp_cands and not kp_cands:
+              print("::error::Missing keystore password secret (expected STORE_PASSWORD / KEY_STORE_PASSWORD and KEY_PASSWORD).")
+              sys.exit(1)
+
+          all_store_pass = []
+          for p in sp_cands + kp_cands:
+              if p not in all_store_pass:
+                  all_store_pass.append(p)
+
+          def decode_b64(raw):
+              s = raw.strip()
+              if s.startswith("data:") and "," in s:
+                  s = s.split(",", 1)[1]
+              s = re.sub(r"\s+", "", s).strip("'\"")
+              pad = (-len(s)) % 4
+              if pad:
+                  s += "=" * pad
+              if "-" in s or "_" in s:
+                  return base64.urlsafe_b64decode(s)
+              return base64.b64decode(s)
+
+          def run_keytool(args):
+              return subprocess.run(
+                  ["keytool"] + args,
+                  stdin=subprocess.DEVNULL,
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.STDOUT,
+                  text=True,
+              )
+
+          ks_path = os.environ["KEYSTORE_FILE"]
+          chosen_sp = None
+          list_out = ""
+          decoded_any = False
+
+          for ks_raw in ks_cands:
+              try:
+                  data = decode_b64(ks_raw)
+              except Exception:
+                  continue
+              if not data:
+                  continue
+              decoded_any = True
+              with open(ks_path, "wb") as f:
+                  f.write(data)
+              for sp in all_store_pass:
+                  res = run_keytool(["-list", "-keystore", ks_path, "-storepass", sp])
+                  if res.returncode == 0:
+                      chosen_sp = sp
+                      list_out = res.stdout
+                      break
+              if chosen_sp is not None:
+                  break
+
+          if not decoded_any:
+              print("::error::Failed to base64-decode keystore secret. Check KEYSTORE_BASE64 / SIGNING_KEY.")
+              sys.exit(1)
+          if chosen_sp is None:
+              print("::error::Failed to open release keystore with any configured store password (STORE_PASSWORD / KEY_STORE_PASSWORD). Verify the keystore secret and store password.")
+              sys.exit(1)
+
+          aliases = []
+          for line in list_out.splitlines():
+              if "PrivateKeyEntry" in line and "," in line:
+                  aliases.append(line.split(",", 1)[0].strip())
+
+          if not aliases:
+              print("::error::No PrivateKeyEntry found inside the release keystore.")
+              print(list_out)
+              sys.exit(1)
+
+          source_alias = None
+          for a in aliases:
+              if a.lower() == "upload":
+                  source_alias = a
+                  break
+          if source_alias is None:
+              for cand_al in al_cands:
+                  for a in aliases:
+                      if a.lower() == cand_al.lower():
+                          source_alias = a
+                          break
+                  if source_alias is not None:
+                      break
+          if source_alias is None:
+              source_alias = aliases[0]
+
+          all_key_pass = []
+          for p in kp_cands + sp_cands:
+              if p not in all_key_pass:
+                  all_key_pass.append(p)
+
+          chosen_kp = None
+          with tempfile.NamedTemporaryFile(suffix=".jks") as tmp:
+              for kp in all_key_pass:
+                  shutil.copyfile(ks_path, tmp.name)
+                  probe = run_keytool([
+                      "-keyclone",
+                      "-keystore", tmp.name,
+                      "-storepass", chosen_sp,
+                      "-alias", source_alias,
+                      "-dest", "__probe_alias__",
+                      "-keypass", kp,
+                      "-new", kp,
+                  ])
+                  if probe.returncode == 0:
+                      chosen_kp = kp
+                      break
+
+          if chosen_kp is None:
+              print("::error::Keystore opened successfully, but none of your configured KEY_PASSWORD or STORE_PASSWORD secrets could unlock the private key (UnrecoverableKeyException). Update KEY_PASSWORD in GitHub Repository Secrets to match your keystore's key password.")
+              sys.exit(1)
+
+          if source_alias.lower() != "upload":
+              print("Normalizing keystore alias to 'upload'...")
+              chg = run_keytool([
+                  "-changealias",
+                  "-keystore", ks_path,
+                  "-storepass", chosen_sp,
+                  "-alias", source_alias,
+                  "-destalias", "upload",
+                  "-keypass", chosen_kp,
+              ])
+              if chg.returncode != 0:
+                  chg2 = run_keytool([
+                      "-changealias",
+                      "-keystore", ks_path,
+                      "-storepass", chosen_sp,
+                      "-alias", source_alias,
+                      "-destalias", "upload",
+                  ])
+                  if chg2.returncode != 0:
+                      print("::error::Failed to normalize keystore alias to 'upload'.")
+                      print(chg.stdout)
+                      print(chg2.stdout)
+                      sys.exit(1)
+
+          env_file = os.environ["GITHUB_ENV"]
+          with open(env_file, "a", encoding="utf-8") as ef:
+              ef.write(f"KEYSTORE_PATH={ks_path}\n")
+              ef.write(f"STORE_PASSWORD={chosen_sp}\n")
+              ef.write(f"KEY_PASSWORD={chosen_kp}\n")
+          print("Release keystore verified and ready for Gradle signing.")
           PY
-
-          if [ ! -s "$KEYSTORE_FILE" ]; then
-            echo "::error::Decoded keystore file is empty. Verify your keystore base64 secret."
-            exit 1
-          fi
-
-          KEYTOOL_LIST="$(keytool -list -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" 2>&1)" || {
-            echo "::error::Failed to open release keystore. Verify keystore base64 and store password."
-            echo "$KEYTOOL_LIST"
-            exit 1
-          }
-
-          if ! echo "$KEYTOOL_LIST" | grep -iqE '^[[:space:]]*upload,'; then
-            SOURCE_ALIAS="$RAW_KEY_ALIAS"
-            if [ -z "$SOURCE_ALIAS" ]; then
-              SOURCE_ALIAS="$(echo "$KEYTOOL_LIST" | awk -F',' '/PrivateKeyEntry/{print $1; exit}' | xargs)"
-            fi
-            if [ -z "$SOURCE_ALIAS" ]; then
-              echo "::error::Could not find alias 'upload' or detect a PrivateKeyEntry alias. Add ALIAS or KEY_ALIAS in Repository Secrets."
-              echo "$KEYTOOL_LIST"
-              exit 1
-            fi
-            echo "Normalizing keystore alias '${SOURCE_ALIAS}' -> 'upload'..."
-            keytool -changealias -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" \
-              -alias "$SOURCE_ALIAS" -destalias "upload" -keypass "$KEY_PASS" || \
-            keytool -changealias -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" \
-              -alias "$SOURCE_ALIAS" -destalias "upload"
-          fi
-
-          echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
-          echo "STORE_PASSWORD=${STORE_PASS}" >> "$GITHUB_ENV"
-          echo "KEY_PASSWORD=${KEY_PASS}" >> "$GITHUB_ENV"
 
       - name: Build signed release APK & AAB
         if: github.event_name != 'pull_request'
