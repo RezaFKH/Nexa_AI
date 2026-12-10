@@ -4,12 +4,14 @@ on:
   push:
     branches:
       - main
+      - master
     tags:
       - 'v*'
       - 'NexaAI-*'
   pull_request:
     branches:
       - main
+      - master
   workflow_dispatch:
     inputs:
       version_name:
@@ -55,15 +57,17 @@ jobs:
         with:
           packages: 'platform-tools'
 
-      - name: Accept Android SDK licenses & install SDK 36.1
+      - name: Accept Android SDK licenses & install SDK components
         run: |
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           mkdir -p "$SDK_ROOT/licenses"
+          printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e' > "$SDK_ROOT/licenses/android-sdk-license"
+          printf '\n84831b9409646a918e30573bab4c9c91346d8abd' > "$SDK_ROOT/licenses/android-sdk-preview-license"
           set +o pipefail
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           set -o pipefail
-          sdkmanager "platform-tools" "build-tools;36.0.0"
-          sdkmanager "platforms;android-36.1" || sdkmanager "platforms;android-36"
+          yes | sdkmanager "platform-tools" "build-tools;36.0.0" "platforms;android-36" > /dev/null 2>&1 || true
+          yes | sdkmanager "platforms;android-36.1" > /dev/null 2>&1 || true
 
       - name: Set up Node.js 20
         uses: actions/setup-node@v4
@@ -80,11 +84,10 @@ jobs:
           node --check backend/src/routes/chats.js
           node --check backend/src/routes/skills.js
 
-      - name: Set up Gradle
+      - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
-
-      - name: Ensure Gradle wrapper is executable
-        run: chmod +x gradlew
+        with:
+          gradle-version: '9.3.1'
 
       - name: Prepare debug keystore
         run: |
@@ -100,14 +103,14 @@ jobs:
 
       - name: Run unit tests
         run: |
-          ./gradlew :app:testDebugUnitTest \
+          gradle :app:testDebugUnitTest \
             --no-daemon --max-workers=2 \
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
 
       - name: Verify debug build on Pull Request
         if: github.event_name == 'pull_request'
         run: |
-          ./gradlew :app:assembleDebug \
+          gradle :app:assembleDebug \
             --no-daemon --max-workers=2 \
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
 
@@ -184,40 +187,60 @@ jobs:
       - name: Prepare release signing keystore
         if: github.event_name != 'pull_request'
         env:
-          RAW_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 || secrets.SIGNING_KEY || secrets.KEYSTORE || secrets.ANDROID_KEYSTORE_BASE64 || secrets.RELEASE_KEYSTORE_BASE64 }}
-          RAW_STORE_PASS: ${{ secrets.STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
-          RAW_KEY_PASS: ${{ secrets.KEY_PASSWORD || secrets.SIGNING_KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
-          RAW_KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.SIGNING_KEY_ALIAS || secrets.RELEASE_KEY_ALIAS }}
+          RAW_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 || secrets.SIGNING_KEY || secrets.SIGNING_KEY_BASE64 || secrets.KEYSTORE || secrets.KEYSTORE_B64 || secrets.ANDROID_KEYSTORE_BASE64 || secrets.ANDROID_SIGNING_KEY || secrets.RELEASE_KEYSTORE_BASE64 || secrets.RELEASE_KEYSTORE || secrets.UPLOAD_KEYSTORE_BASE64 }}
+          RAW_STORE_PASS: ${{ secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.STORE_PASS || secrets.KEYSTORE_PASS }}
+          RAW_KEY_PASS: ${{ secrets.KEY_PASSWORD || secrets.SIGNING_KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASS }}
+          RAW_KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.ALIAS || secrets.SIGNING_KEY_ALIAS || secrets.RELEASE_KEY_ALIAS || secrets.KEYSTORE_ALIAS || secrets.ANDROID_KEY_ALIAS }}
         run: |
           STORE_PASS="$RAW_STORE_PASS"
           KEY_PASS="${RAW_KEY_PASS:-$STORE_PASS}"
 
-          if [ -z "$RAW_KEYSTORE_B64" ] || [ -z "$STORE_PASS" ] || [ -z "$KEY_PASS" ]; then
-            echo "::error::Missing release signing secrets. Add KEYSTORE_BASE64 (or SIGNING_KEY / KEYSTORE), STORE_PASSWORD (or KEYSTORE_PASSWORD), and KEY_PASSWORD in GitHub Repository Secrets so APKs are signed consistently for updates."
+          MISSING=""
+          [ -z "$RAW_KEYSTORE_B64" ] && MISSING="${MISSING} keystore(KEYSTORE_BASE64/SIGNING_KEY)"
+          [ -z "$STORE_PASS" ] && MISSING="${MISSING} store_password(STORE_PASSWORD/KEY_STORE_PASSWORD/KEYSTORE_PASSWORD)"
+          [ -z "$KEY_PASS" ] && MISSING="${MISSING} key_password(KEY_PASSWORD)"
+          if [ -n "$MISSING" ]; then
+            echo "::error::Missing release signing secrets:${MISSING}."
             exit 1
           fi
 
           KEYSTORE_FILE="${{ github.workspace }}/my-upload-key.jks"
-          printf '%s' "$RAW_KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_FILE"
+          export KEYSTORE_FILE
+          python3 - << 'PY'
+          import base64, os, re
+          raw = os.environ["RAW_KEYSTORE_B64"].strip()
+          if raw.startswith("data:") and "," in raw:
+              raw = raw.split(",", 1)[1]
+          raw = re.sub(r"\s+", "", raw).strip("'\"")
+          pad = (-len(raw)) % 4
+          if pad:
+              raw += "=" * pad
+          if "-" in raw or "_" in raw:
+              data = base64.urlsafe_b64decode(raw)
+          else:
+              data = base64.b64decode(raw)
+          with open(os.environ["KEYSTORE_FILE"], "wb") as f:
+              f.write(data)
+          PY
 
           if [ ! -s "$KEYSTORE_FILE" ]; then
-            echo "::error::Decoded keystore file is empty. Verify your KEYSTORE_BASE64 secret."
+            echo "::error::Decoded keystore file is empty. Verify your keystore base64 secret."
             exit 1
           fi
 
           KEYTOOL_LIST="$(keytool -list -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" 2>&1)" || {
-            echo "::error::Failed to open release keystore. Verify KEYSTORE_BASE64 and STORE_PASSWORD."
+            echo "::error::Failed to open release keystore. Verify keystore base64 and store password."
             echo "$KEYTOOL_LIST"
             exit 1
           }
 
-          if ! echo "$KEYTOOL_LIST" | grep -iq '^upload,'; then
+          if ! echo "$KEYTOOL_LIST" | grep -iqE '^[[:space:]]*upload,'; then
             SOURCE_ALIAS="$RAW_KEY_ALIAS"
             if [ -z "$SOURCE_ALIAS" ]; then
               SOURCE_ALIAS="$(echo "$KEYTOOL_LIST" | awk -F',' '/PrivateKeyEntry/{print $1; exit}' | xargs)"
             fi
             if [ -z "$SOURCE_ALIAS" ]; then
-              echo "::error::Could not find key alias 'upload' or detect a PrivateKeyEntry alias. Add KEY_ALIAS in Repository Secrets."
+              echo "::error::Could not find alias 'upload' or detect a PrivateKeyEntry alias. Add ALIAS or KEY_ALIAS in Repository Secrets."
               echo "$KEYTOOL_LIST"
               exit 1
             fi
@@ -238,7 +261,7 @@ jobs:
           APP_VERSION_CODE: ${{ steps.version.outputs.version_code }}
           APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: |
-          ./gradlew :app:assembleRelease :app:bundleRelease \
+          gradle :app:assembleRelease :app:bundleRelease \
             --no-daemon --max-workers=2 \
             -PAPP_VERSION_CODE="${APP_VERSION_CODE}" \
             -PAPP_VERSION_NAME="${APP_VERSION_NAME}" \
@@ -251,8 +274,8 @@ jobs:
           VERSION_NAME="${{ steps.version.outputs.version_name }}"
           VERSION_CODE="${{ steps.version.outputs.version_code }}"
 
-          APK_SRC="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
-          AAB_SRC="$(find app/build/outputs/bundle/release -name '*.aab' | head -n 1)"
+          APK_SRC="$(find app/build/outputs/apk/release -name '*.apk' -print -quit)"
+          AAB_SRC="$(find app/build/outputs/bundle/release -name '*.aab' -print -quit)"
 
           if [ ! -f "$APK_SRC" ] || [ ! -f "$AAB_SRC" ]; then
             echo "::error::Release APK or AAB output was not generated."
@@ -266,7 +289,7 @@ jobs:
           cp "$AAB_SRC" "$AAB_OUT"
 
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          APKSIGNER="$(find "$SDK_ROOT/build-tools" -name apksigner | sort -V | tail -n 1)"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
           if [ -n "$APKSIGNER" ]; then
             CERT_INFO="$("$APKSIGNER" verify --print-certs "$APK_OUT")"
             echo "$CERT_INFO"
@@ -311,5 +334,4 @@ jobs:
           name: ${{ steps.version.outputs.release_title }}
           prerelease: ${{ steps.version.outputs.prerelease == 'true' }}
           body_path: release-notes.md
-          generate_release_notes: true
           files: release-artifacts/*
