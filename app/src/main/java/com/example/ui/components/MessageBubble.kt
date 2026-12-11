@@ -1,10 +1,23 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -46,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -72,17 +86,60 @@ fun MessageBubble(
     message: ChatMessage,
     isLastAssistant: Boolean,
     onRegenerate: () -> Unit,
+    shouldAnimateEnter: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val clipboard = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
+    val isUser = message.role == MessageRole.USER
+    val visibleState = remember(message.id) {
+        MutableTransitionState(!shouldAnimateEnter).apply {
+            targetState = true
+        }
+    }
+    val bubbleEnter = remember(isUser) {
+        fadeIn(
+            animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+        ) + slideInVertically(
+            animationSpec = spring(
+                dampingRatio = 0.86f,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            initialOffsetY = { fullHeight -> (fullHeight / 4).coerceIn(24, 96) }
+        ) + scaleIn(
+            initialScale = 0.94f,
+            transformOrigin = if (isUser) TransformOrigin(1f, 0.9f) else TransformOrigin(0f, 0.9f),
+            animationSpec = spring(
+                dampingRatio = 0.86f,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        )
+    }
+    val bubbleExit = remember(isUser) {
+        fadeOut(
+            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+        ) + slideOutVertically(
+            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+            targetOffsetY = { fullHeight -> -(fullHeight / 5).coerceIn(16, 72) }
+        ) + scaleOut(
+            targetScale = 0.95f,
+            transformOrigin = if (isUser) TransformOrigin(1f, 0.5f) else TransformOrigin(0f, 0.5f),
+            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+        )
+    }
 
-    if (message.role == MessageRole.USER) {
-        Column(
-            modifier = modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
+    AnimatedVisibility(
+        visibleState = visibleState,
+        enter = bubbleEnter,
+        exit = bubbleExit,
+        modifier = modifier
+    ) {
+        if (isUser) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
             Column(
                 modifier = Modifier
                     .widthIn(max = 310.dp)
@@ -184,7 +241,7 @@ fun MessageBubble(
         }
     } else {
         Column(
-            modifier = modifier
+            modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -241,7 +298,11 @@ fun MessageBubble(
             }
 
             // Academic Research Searching Pill
-            if (message.isResearchSearching) {
+            AnimatedVisibility(
+                visible = message.isResearchSearching,
+                enter = fadeIn(tween(220)) + expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
+                exit = fadeOut(tween(180)) + shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow))
+            ) {
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(12.dp))
@@ -270,7 +331,11 @@ fun MessageBubble(
             }
 
             // Web Searching Pill
-            if (message.isWebSearching) {
+            AnimatedVisibility(
+                visible = message.isWebSearching,
+                enter = fadeIn(tween(220)) + expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
+                exit = fadeOut(tween(180)) + shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow))
+            ) {
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(12.dp))
@@ -321,32 +386,42 @@ fun MessageBubble(
                 StreamingCursorIndicator()
             }
 
-            if (!message.errorMessage.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.errorContainer)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ErrorOutline,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = message.errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
+            AnimatedVisibility(
+                visible = !message.errorMessage.isNullOrBlank(),
+                enter = fadeIn(tween(220)) + expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
+                exit = fadeOut(tween(180)) + shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow))
+            ) {
+                message.errorMessage?.let { errorMsg ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.errorContainer)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = errorMsg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
                 }
             }
 
             // Google Search Grounding Sources
-            if (message.groundingSources.isNotEmpty()) {
+            AnimatedVisibility(
+                visible = message.groundingSources.isNotEmpty(),
+                enter = fadeIn(tween(240)) + expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
+                exit = fadeOut(tween(180)) + shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow))
+            ) {
                 GroundingSourcesSection(
                     sources = message.groundingSources,
                     onOpenUrl = { url -> runCatching { uriHandler.openUri(url) } }
@@ -354,7 +429,11 @@ fun MessageBubble(
             }
 
             // Actions row
-            if (message.content.isNotBlank() || (!message.isStreaming && !message.errorMessage.isNullOrBlank())) {
+            AnimatedVisibility(
+                visible = message.content.isNotBlank() || (!message.isStreaming && !message.errorMessage.isNullOrBlank()),
+                enter = fadeIn(tween(200)),
+                exit = fadeOut(tween(160))
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -392,6 +471,7 @@ fun MessageBubble(
                 }
             }
         }
+    }
     }
 }
 

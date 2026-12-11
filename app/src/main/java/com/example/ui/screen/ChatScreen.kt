@@ -6,6 +6,9 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -344,6 +347,7 @@ private fun ChatWorkspace(
     onOpenProviders: () -> Unit
 ) {
     val listState = rememberLazyListState()
+    val seenMessageIds = remember { mutableSetOf<String>() }
 
     LaunchedEffect(state.activeConversationId, state.messages.size) {
         if (state.messages.isNotEmpty() && !listState.isScrollInProgress) {
@@ -373,7 +377,7 @@ private fun ChatWorkspace(
                 modelName = state.selectedModel?.displayName,
                 thinkModeActive = state.thinkModeEnabled,
                 searchGroundingActive = state.searchGroundingEnabled && state.selectedModel != null,
-                researchModeEnabled = state.researchModeEnabled,
+                researchModeEnabled = state.researchModeEnabled && state.selectedModel != null,
                 backendEnabled = state.backendEnabled,
                 onOpenDrawer = onOpenDrawer,
                 onOpenModelSheet = onOpenModelSheet,
@@ -467,10 +471,20 @@ private fun ChatWorkspace(
                             items = state.messages,
                             key = { _, msg -> msg.id }
                         ) { _, msg ->
+                            val shouldAnimate = remember(msg.id) { seenMessageIds.add(msg.id) }
                             MessageBubble(
                                 message = msg,
                                 isLastAssistant = msg.id == lastAssistantId,
-                                onRegenerate = onRegenerate
+                                onRegenerate = onRegenerate,
+                                shouldAnimateEnter = shouldAnimate,
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                                    placementSpec = spring(
+                                        dampingRatio = Spring.DampingRatioLowBouncy,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    ),
+                                    fadeOutSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                                )
                             )
                         }
                     }

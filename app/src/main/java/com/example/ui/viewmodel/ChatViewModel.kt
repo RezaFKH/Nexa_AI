@@ -343,7 +343,14 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
     }
 
     fun toggleResearchMode() {
-        val next = !uiState.value.researchModeEnabled
+        val state = uiState.value
+        if (state.selectedModel == null) {
+            viewModelScope.launch {
+                _toastEvents.emit(ChatToast.Resource(R.string.error_select_model_first))
+            }
+            return
+        }
+        val next = !state.researchModeEnabled
         viewModelScope.launch {
             repository.preferencesStore.setResearchMode(next)
         }

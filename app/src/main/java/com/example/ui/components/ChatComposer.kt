@@ -74,9 +74,11 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -132,73 +134,10 @@ fun ChatComposer(
     val haptic = LocalHapticFeedback.current
     val canSend = (text.isNotBlank() || pendingAttachments.isNotEmpty() || activeSkill != null) &&
         activeModelName != null
-
-    val thinkBg by animateColorAsState(
-        targetValue = when {
-            thinkModeEnabled && supportsThinking -> MaterialTheme.colorScheme.tertiaryContainer
-            else -> MaterialTheme.colorScheme.surfaceContainerHigh
-        },
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "think_bg"
-    )
-    val thinkBorder by animateColorAsState(
-        targetValue = when {
-            thinkModeEnabled && supportsThinking -> MaterialTheme.colorScheme.tertiary
-            else -> MaterialTheme.colorScheme.outlineVariant
-        },
-        label = "think_border"
-    )
-    val thinkFg by animateColorAsState(
-        targetValue = when {
-            thinkModeEnabled && supportsThinking -> MaterialTheme.colorScheme.tertiary
-            supportsThinking -> MaterialTheme.colorScheme.onSurfaceVariant
-            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-        },
-        label = "think_fg"
-    )
-
     val canUseSearch = activeModelName != null
     val searchActive = searchGroundingEnabled && canUseSearch
-    val searchBg by animateColorAsState(
-        targetValue = when {
-            searchActive -> MaterialTheme.colorScheme.primaryContainer
-            else -> MaterialTheme.colorScheme.surfaceContainerHigh
-        },
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "search_bg"
-    )
-    val searchBorder by animateColorAsState(
-        targetValue = when {
-            searchActive -> MaterialTheme.colorScheme.primary
-            else -> MaterialTheme.colorScheme.outlineVariant
-        },
-        label = "search_border"
-    )
-    val searchFg by animateColorAsState(
-        targetValue = when {
-            searchActive -> MaterialTheme.colorScheme.primary
-            canUseSearch -> MaterialTheme.colorScheme.onSurfaceVariant
-            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-        },
-        label = "search_fg"
-    )
-
-    val researchBg by animateColorAsState(
-        targetValue = if (researchModeEnabled) MaterialTheme.colorScheme.secondaryContainer
-        else MaterialTheme.colorScheme.surfaceContainerHigh,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "research_bg"
-    )
-    val researchBorder by animateColorAsState(
-        targetValue = if (researchModeEnabled) MaterialTheme.colorScheme.secondary
-        else MaterialTheme.colorScheme.outlineVariant,
-        label = "research_border"
-    )
-    val researchFg by animateColorAsState(
-        targetValue = if (researchModeEnabled) MaterialTheme.colorScheme.secondary
-        else MaterialTheme.colorScheme.onSurfaceVariant,
-        label = "research_fg"
-    )
+    val canUseResearch = activeModelName != null
+    val researchActive = researchModeEnabled && canUseResearch
 
     Column(
         modifier = modifier
@@ -389,16 +328,14 @@ fun ChatComposer(
                     modifier = Modifier
                         .weight(1f)
                         .horizontalScroll(rememberScrollState())
-                        .padding(end = 8.dp),
+                        .padding(end = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-
-
                     IconButton(
                         onClick = onPickFile,
                         modifier = Modifier
-                            .size(40.dp)
+                            .minimumInteractiveComponentSize()
                             .testTag("attach_file_button")
                     ) {
                         Icon(
@@ -409,73 +346,50 @@ fun ChatComposer(
                         )
                     }
 
-                    // Think Mode Icon Button
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(thinkBg)
-                            .border(1.dp, thinkBorder, CircleShape)
-                            .alpha(if (supportsThinking) 1f else 0.65f)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleThinkMode()
-                            }
-                            .testTag("think_mode_toggle"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Psychology,
-                            contentDescription = stringResource(R.string.think_mode_label),
-                            tint = thinkFg,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                    ComposerModeToggle(
+                        icon = Icons.Rounded.Psychology,
+                        contentDescription = stringResource(R.string.think_mode_label),
+                        active = thinkModeEnabled && supportsThinking,
+                        available = supportsThinking,
+                        activeContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        activeBorderColor = MaterialTheme.colorScheme.tertiary,
+                        activeContentColor = MaterialTheme.colorScheme.tertiary,
+                        testTag = "think_mode_toggle",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleThinkMode()
+                        }
+                    )
 
-                    // Web Search Icon Button
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(searchBg)
-                            .border(1.dp, searchBorder, CircleShape)
-                            .alpha(if (canUseSearch) 1f else 0.65f)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleSearchGrounding()
-                            }
-                            .testTag("search_grounding_toggle"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Public,
-                            contentDescription = stringResource(R.string.search_grounding_label),
-                            tint = searchFg,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                    ComposerModeToggle(
+                        icon = Icons.Rounded.Public,
+                        contentDescription = stringResource(R.string.search_grounding_label),
+                        active = searchActive,
+                        available = canUseSearch,
+                        activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        activeBorderColor = MaterialTheme.colorScheme.primary,
+                        activeContentColor = MaterialTheme.colorScheme.primary,
+                        testTag = "search_grounding_toggle",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleSearchGrounding()
+                        }
+                    )
 
-                    // Academic Research Icon Button (arXiv + Google Scholar)
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(researchBg)
-                            .border(1.dp, researchBorder, CircleShape)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleResearchMode()
-                            }
-                            .testTag("research_mode_toggle"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.School,
-                            contentDescription = stringResource(R.string.research_mode_label),
-                            tint = researchFg,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                    ComposerModeToggle(
+                        icon = Icons.Rounded.School,
+                        contentDescription = stringResource(R.string.research_mode_label),
+                        active = researchActive,
+                        available = canUseResearch,
+                        activeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        activeBorderColor = MaterialTheme.colorScheme.secondary,
+                        activeContentColor = MaterialTheme.colorScheme.secondary,
+                        testTag = "research_mode_toggle",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleResearchMode()
+                        }
+                    )
                 }
 
                 Row(
@@ -551,6 +465,65 @@ fun ChatComposer(
                 }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ComposerModeToggle(
+    icon: ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    available: Boolean,
+    activeContainerColor: Color,
+    activeBorderColor: Color,
+    activeContentColor: Color,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val bg by animateColorAsState(
+        targetValue = if (active) activeContainerColor else MaterialTheme.colorScheme.surfaceContainerHigh,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "${testTag}_bg"
+    )
+    val border by animateColorAsState(
+        targetValue = if (active) activeBorderColor else MaterialTheme.colorScheme.outlineVariant,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "${testTag}_border"
+    )
+    val fg by animateColorAsState(
+        targetValue = when {
+            active -> activeContentColor
+            available -> MaterialTheme.colorScheme.onSurfaceVariant
+            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "${testTag}_fg"
+    )
+
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(bg)
+                .border(1.dp, border, CircleShape)
+                .alpha(if (available) 1f else 0.65f),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = fg,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }
