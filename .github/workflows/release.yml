@@ -2,9 +2,6 @@ name: Build & Publish NexaAI Releases
 
 on:
   push:
-    branches:
-      - main
-      - master
     tags:
       - 'v*'
       - 'NexaAI-*'
@@ -15,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: 'Version name (e.g. 1.0.5 — leave empty to auto-increment)'
+        description: 'Version name (e.g. 1.0.34 — leave empty to auto-increment)'
         required: false
         default: ''
       version_code:
@@ -23,10 +20,10 @@ on:
         required: false
         default: ''
       prerelease:
-        description: 'Publish as GitHub Pre-release'
+        description: 'Publish as GitHub Pre-release (leave unchecked for Latest release)'
         type: boolean
         required: false
-        default: true
+        default: false
 
 permissions:
   contents: write
@@ -123,7 +120,7 @@ jobs:
         id: version
         if: github.event_name != 'pull_request'
         run: |
-          git fetch --tags --quiet || true
+          git fetch --tags --force --quiet || true
 
           COMMIT_COUNT="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
           AUTO_CODE=$(( COMMIT_COUNT + ${{ github.run_number }} ))
@@ -149,7 +146,7 @@ jobs:
               IS_PRERELEASE="false"
             fi
           elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            INPUT_VER="$(printf '%s' "${{ inputs.version_name }}" | xargs)"
+            INPUT_VER="$(printf '%s' "${{ inputs.version_name }}" | tr -d '[:space:]')"
             INPUT_VER="${INPUT_VER#NexaAI-}"
             INPUT_VER="${INPUT_VER#v}"
             APP_VERSION_NAME="${INPUT_VER:-1.0.${APP_VERSION_CODE}}"
