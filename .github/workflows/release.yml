@@ -16,7 +16,7 @@ on:
         required: false
         default: ''
       version_code:
-        description: 'Explicit numeric versionCode (leave empty for auto increment)'
+        description: 'Optional numeric versionCode (LEAVE EMPTY to auto-increment above your installed build)'
         required: false
         default: ''
       prerelease:
@@ -124,16 +124,22 @@ jobs:
 
           COMMIT_COUNT="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
           AUTO_CODE=$(( COMMIT_COUNT + ${{ github.run_number }} ))
+          if [ "$AUTO_CODE" -lt 2 ]; then
+            AUTO_CODE=$(( ${{ github.run_number }} + 1 ))
+          fi
 
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.version_code }}" ]; then
             RAW_CODE="$(printf '%s' "${{ inputs.version_code }}" | tr -cd '0-9')"
-            APP_VERSION_CODE="${RAW_CODE:-$AUTO_CODE}"
+            if [ -n "$RAW_CODE" ] && [ "$RAW_CODE" -ge 1 ]; then
+              APP_VERSION_CODE="$RAW_CODE"
+              if [ "$APP_VERSION_CODE" -lt "$AUTO_CODE" ]; then
+                echo "::warning::Explicit versionCode ($APP_VERSION_CODE) is lower than the auto-increment value ($AUTO_CODE). Android will reject installing this over any build with a higher versionCode unless uninstalled first."
+              fi
+            else
+              APP_VERSION_CODE="$AUTO_CODE"
+            fi
           else
             APP_VERSION_CODE="$AUTO_CODE"
-          fi
-
-          if [ "$APP_VERSION_CODE" -lt 2 ]; then
-            APP_VERSION_CODE=$(( ${{ github.run_number }} + 1 ))
           fi
 
           if [ "${{ github.ref_type }}" = "tag" ]; then
