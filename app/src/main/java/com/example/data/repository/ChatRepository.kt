@@ -590,12 +590,12 @@ class ChatRepository(
     }
 
     suspend fun saveMessage(message: ChatMessage, updateConversationPreview: Boolean = true) {
-        // Store lightweight attachment metadata (keep uriString & fileName/mimeType, strip huge base64 for DB compactness)
+        // Store extracted text up to SQLite-safe 900 KB UTF-8 bytes so multi-page PDFs remain readable across turns
         val storedAttachments = message.attachments.map {
             it.copy(
                 base64Data = null,
                 pageImagesBase64 = emptyList(),
-                extractedText = it.extractedText?.take(24_000)
+                extractedText = truncateTextToUtf8Bytes(it.extractedText, MAX_STORED_ATTACHMENT_UTF8_BYTES)
             )
         }
         messageDao.upsertMessage(
@@ -653,7 +653,8 @@ class ChatRepository(
                 attachments = latestAttachments,
                 thinkMode = thinkMode,
                 searchGrounding = searchGrounding,
-                systemPrompt = systemPrompt
+                systemPrompt = systemPrompt,
+                maxInputTokens = model.contextWindow
             )
         } else {
             llmGateway.streamChat(
@@ -767,7 +768,7 @@ class ChatRepository(
                     att.copy(
                         base64Data = null,
                         pageImagesBase64 = emptyList(),
-                        extractedText = att.extractedText?.take(24_000)
+                        extractedText = truncateTextToUtf8Bytes(att.extractedText, MAX_STORED_ATTACHMENT_UTF8_BYTES)
                     )
                 }
                 val sources = runCatching {
@@ -950,7 +951,7 @@ class ChatRepository(
                                 it.copy(
                                     base64Data = null,
                                     pageImagesBase64 = emptyList(),
-                                    extractedText = it.extractedText?.take(24_000)
+                                    extractedText = truncateTextToUtf8Bytes(it.extractedText, MAX_STORED_ATTACHMENT_UTF8_BYTES)
                                 )
                             }
                         ),
@@ -972,5 +973,33 @@ class ChatRepository(
                 messageCount = restoredMessages
             )
         }
+    }
+
+    private fun truncateTextToUtf8Bytes(text: String?, maxBytes: Int): String? {
+        if (text == null) return null
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        if (bytes.size <= maxBytes) return text
+        var byteCount = 0
+        var endIdx = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            val cpBytes = when {
+                cp <= 0x7F -> 1
+                cp <= 0x7FF -> 2
+                cp <= 0xFFFF -> 3
+                else -> 4
+            }
+            if (byteCount + cpBytes > maxBytes) break
+            byteCount += cpBytes
+            endIdx = i + charCount
+            i += charCount
+        }
+        return text.substring(0, endIdx) + "\n...[truncated at local storage limit]"
+    }
+
+    companion object {
+        private const val MAX_STORED_ATTACHMENT_UTF8_BYTES = 900_000
     }
 }

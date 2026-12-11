@@ -184,6 +184,7 @@ fun ChatScreen(
                 searchQuery = state.searchQuery,
                 skillsCount = state.skills.size,
                 backendEnabled = state.backendEnabled,
+                isDrawerVisible = isExpanded || drawerState.isOpen || drawerState.targetValue == DrawerValue.Open,
                 onSearchChange = viewModel::onSearchQueryChange,
                 onNewChat = {
                     dismissKeyboard()

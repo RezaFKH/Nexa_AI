@@ -89,6 +89,7 @@ router.post('/:id/completions', async (req, res) => {
     think_mode = false,
     search_grounding = false,
     system_prompt = '',
+    max_input_tokens = null,
   } = req.body || {};
 
   res.setHeader('Content-Type', 'text/event-stream');
@@ -131,6 +132,15 @@ router.post('/:id/completions', async (req, res) => {
       idx === historyRes.rows.length - 1 ? { ...row, attachments } : row
     );
 
+    const modelCtxRes = await pool.query(
+      `SELECT context_window FROM models WHERE provider_id = $1 AND model_id = $2 LIMIT 1`,
+      [provider_id, model_id]
+    );
+    const dbContextWindow = modelCtxRes.rows[0]?.context_window;
+    const effectiveMaxInputTokens = Number(max_input_tokens) > 0
+      ? Number(max_input_tokens)
+      : (Number(dbContextWindow) > 0 ? Number(dbContextWindow) : 128000);
+
     const { content: assistantContent, thinkingContent, groundingSources = [] } = await streamCompletion({
       providerType: provider.provider_type,
       baseUrl: provider.base_url,
@@ -140,6 +150,7 @@ router.post('/:id/completions', async (req, res) => {
       thinkMode: Boolean(think_mode),
       searchGrounding: Boolean(search_grounding),
       systemPrompt: system_prompt,
+      maxInputTokens: effectiveMaxInputTokens,
       res,
     });
 

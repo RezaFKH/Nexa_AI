@@ -12,7 +12,7 @@ const port = Number(process.env.PORT || 3000);
 
 app.use(helmet());
 app.use(cors({ origin: process.env.CORS_ORIGIN || '*' }));
-app.use(express.json({ limit: '25mb' }));
+app.use(express.json({ limit: '50mb' }));
 
 app.get('/health', async (_req, res) => {
   try {

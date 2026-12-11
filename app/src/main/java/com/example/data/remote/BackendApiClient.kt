@@ -234,10 +234,13 @@ class BackendApiClient(private val okHttpClient: OkHttpClient) {
         attachments: List<ChatAttachment>,
         thinkMode: Boolean,
         searchGrounding: Boolean = false,
-        systemPrompt: String = ""
+        systemPrompt: String = "",
+        maxInputTokens: Int = 128_000
     ): Flow<StreamEvent> = callbackFlow {
         val attArr = JSONArray()
         attachments.forEach { att ->
+            val pagesArr = JSONArray()
+            att.pageImagesBase64.forEach { pagesArr.put(it) }
             attArr.put(
                 JSONObject()
                     .put("fileName", att.fileName)
@@ -245,6 +248,7 @@ class BackendApiClient(private val okHttpClient: OkHttpClient) {
                     .put("sizeBytes", att.sizeBytes)
                     .put("base64Data", att.base64Data)
                     .put("extractedText", att.extractedText)
+                    .put("pageImagesBase64", pagesArr)
             )
         }
         val payload = JSONObject()
@@ -255,6 +259,7 @@ class BackendApiClient(private val okHttpClient: OkHttpClient) {
             .put("think_mode", thinkMode)
             .put("search_grounding", searchGrounding)
             .put("system_prompt", systemPrompt)
+            .put("max_input_tokens", maxInputTokens)
 
         val req = Request.Builder()
             .url("${baseUrl.trimEnd('/')}/api/chats/$conversationId/completions")

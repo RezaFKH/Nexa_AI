@@ -45,6 +45,38 @@ export function inferCapabilities(providerType, modelId, rawMeta = {}) {
   };
 }
 
+function extractModelContextWindow(rawModel = {}, providerType = 'OPENAI', modelId = '') {
+  const candidates = [
+    rawModel.inputTokenLimit,
+    rawModel.input_token_limit,
+    rawModel.max_input_tokens,
+    rawModel.max_prompt_tokens,
+    rawModel.context_length,
+    rawModel.context_window,
+    rawModel.max_context_length,
+    rawModel.max_model_len,
+    rawModel.n_ctx,
+    rawModel.top_provider?.context_length,
+    rawModel.top_provider?.max_input_tokens,
+    rawModel.limits?.max_input_tokens,
+    rawModel.limits?.context_length,
+    rawModel.architecture?.context_length,
+  ];
+  for (const val of candidates) {
+    const num = Number(val);
+    if (Number.isFinite(num) && num > 0) return Math.floor(num);
+  }
+  const lower = (modelId || '').toLowerCase();
+  if (providerType === 'GEMINI' || lower.includes('gemini-')) return 1048576;
+  if (providerType === 'ANTHROPIC' || lower.includes('claude')) return 200000;
+  if (lower.includes('gpt-4.1')) return 1047576;
+  if (lower.includes('gpt-6') || lower.includes('gpt6') || lower.includes('gpt-5') || lower.includes('gpt5')) return 400000;
+  if (lower.startsWith('o1') || lower.startsWith('o3') || lower.startsWith('o4')) return 200000;
+  if (lower.includes('grok-4')) return 256000;
+  if (lower.includes('grok-3')) return 131072;
+  return 128000;
+}
+
 export async function fetchModelsForProvider(providerType, baseUrl, apiKey) {
   const cleanBase = baseUrl.replace(/\/+$/, '');
 
@@ -62,7 +94,7 @@ export async function fetchModelsForProvider(providerType, baseUrl, apiKey) {
         const modelId = (m.name || '').replace(/^models\//, '');
         const caps = inferCapabilities('GEMINI', modelId, {
           thinking: Boolean(m.thinking) || modelId.includes('2.5') || modelId.includes('3') || modelId.includes('4'),
-          contextWindow: m.inputTokenLimit || 1048576,
+          contextWindow: extractModelContextWindow(m, 'GEMINI', modelId),
         });
         return {
           modelId,
@@ -101,7 +133,9 @@ export async function fetchModelsForProvider(providerType, baseUrl, apiKey) {
     }
     const data = await response.json();
     return (data.data || []).map((m) => {
-      const caps = inferCapabilities('ANTHROPIC', m.id, { contextWindow: 200000 });
+      const caps = inferCapabilities('ANTHROPIC', m.id, {
+        contextWindow: extractModelContextWindow(m, 'ANTHROPIC', m.id),
+      });
       return {
         modelId: m.id,
         displayName: m.display_name || m.id,
@@ -131,7 +165,7 @@ export async function fetchModelsForProvider(providerType, baseUrl, apiKey) {
     })
     .map((m) => {
       const caps = inferCapabilities(providerType, m.id, {
-        contextWindow: m.context_length || m.context_window || 128000,
+        contextWindow: extractModelContextWindow(m, providerType, m.id),
       });
       return {
         modelId: m.id,
@@ -145,6 +179,68 @@ function sendSse(res, event, data) {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
+function estimateTextTokens(text = '') {
+  if (!text) return 0;
+  let ascii = 0;
+  let nonAscii = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) <= 127) ascii++;
+    else nonAscii++;
+  }
+  return Math.max(1, Math.ceil(ascii / 4 + nonAscii / 2));
+}
+
+function takeUpToTokens(text = '', maxTokens = 0) {
+  if (!text || maxTokens <= 0) return '';
+  if (estimateTextTokens(text) <= maxTokens) return text;
+  let units = 0;
+  let end = 0;
+  for (let i = 0; i < text.length; i++) {
+    const step = text.charCodeAt(i) <= 127 ? 0.25 : 0.5;
+    if (units + step > maxTokens) break;
+    units += step;
+    end = i + 1;
+  }
+  return text.slice(0, end).trimEnd();
+}
+
+function fitMessagesToMaxInput(messages = [], maxInputTokens = 128000, systemPrompt = '') {
+  const budget = Math.max(1024, Number(maxInputTokens) || 128000);
+  const sysCost = systemPrompt ? estimateTextTokens(systemPrompt) + 4 : 0;
+  let remaining = Math.max(256, budget - sysCost);
+  if (messages.length === 0) return [];
+  const last = messages[messages.length - 1];
+  const fittedLast = {
+    ...last,
+    attachments: (last.attachments || []).map((att) => {
+      if (!att.extractedText) return att;
+      const attTokens = estimateTextTokens(att.extractedText) + 16;
+      if (attTokens + estimateTextTokens(last.content || '') <= remaining) return att;
+      const textBudget = Math.max(64, remaining - estimateTextTokens(last.content || '') - 40);
+      const notice = `\n...[Input trimmed to model maximum of ${budget} tokens]`;
+      return {
+        ...att,
+        extractedText: takeUpToTokens(att.extractedText, textBudget) + notice,
+      };
+    }),
+  };
+  let lastUsed = 4 + estimateTextTokens(fittedLast.content || '');
+  for (const att of fittedLast.attachments) {
+    lastUsed += att.extractedText ? estimateTextTokens(att.extractedText) + 8 : 258;
+  }
+  remaining = Math.max(0, remaining - lastUsed);
+
+  const older = [];
+  for (let i = messages.length - 2; i >= 0; i--) {
+    const m = messages[i];
+    const cost = 4 + estimateTextTokens(m.content || '');
+    if (cost > remaining) break;
+    older.push(m);
+    remaining -= cost;
+  }
+  return [...older.reverse(), fittedLast];
+}
+
 export async function streamCompletion({
   providerType,
   baseUrl,
@@ -154,25 +250,33 @@ export async function streamCompletion({
   thinkMode,
   searchGrounding = false,
   systemPrompt = '',
+  maxInputTokens = 128000,
   res,
 }) {
   const cleanBase = baseUrl.replace(/\/+$/, '');
+  const fittedMessages = fitMessagesToMaxInput(messages, maxInputTokens, systemPrompt);
   let fullContent = '';
   let fullThinking = '';
   const groundingMap = new Map();
 
   if (providerType === 'GEMINI') {
     const url = `${cleanBase}/v1beta/models/${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
-    const contents = messages
+    const contents = fittedMessages
       .filter((m) => m.role !== 'system')
       .map((m) => {
         const parts = [];
         if (m.content) parts.push({ text: m.content });
         for (const att of m.attachments || []) {
-          if (att.base64Data && att.mimeType) {
+          const canInline = att.base64Data && att.mimeType && (att.mimeType !== 'application/pdf' || att.base64Data.length <= 19500000);
+          if (canInline) {
             parts.push({ inlineData: { mimeType: att.mimeType, data: att.base64Data } });
           } else if (att.extractedText) {
             parts.push({ text: `[Attached file: ${att.fileName}]\n${att.extractedText}` });
+          } else if (Array.isArray(att.pageImagesBase64) && att.pageImagesBase64.length > 0) {
+            parts.push({ text: `[Attached PDF pages for ${att.fileName}]` });
+            for (const pageB64 of att.pageImagesBase64) {
+              parts.push({ inlineData: { mimeType: 'image/jpeg', data: pageB64 } });
+            }
           }
         }
         return {
@@ -258,7 +362,7 @@ export async function streamCompletion({
 
   if (providerType === 'ANTHROPIC') {
     const url = `${cleanBase}/v1/messages`;
-    const anthropicMessages = messages
+    const anthropicMessages = fittedMessages
       .filter((m) => m.role !== 'system')
       .map((m) => {
         const blocks = [];
@@ -268,11 +372,24 @@ export async function streamCompletion({
               type: 'image',
               source: { type: 'base64', media_type: att.mimeType, data: att.base64Data },
             });
+          } else if (att.mimeType === 'application/pdf' && att.base64Data && att.base64Data.length <= 31000000) {
+            blocks.push({
+              type: 'document',
+              source: { type: 'base64', media_type: 'application/pdf', data: att.base64Data },
+            });
           } else if (att.extractedText) {
             blocks.push({
               type: 'text',
               text: `[Attached file: ${att.fileName}]\n${att.extractedText}`,
             });
+          } else if (Array.isArray(att.pageImagesBase64) && att.pageImagesBase64.length > 0) {
+            blocks.push({ type: 'text', text: `[Attached PDF pages for ${att.fileName}]` });
+            for (const pageB64 of att.pageImagesBase64) {
+              blocks.push({
+                type: 'image',
+                source: { type: 'base64', media_type: 'image/jpeg', data: pageB64 },
+              });
+            }
           }
         }
         if (m.content) {
@@ -283,7 +400,7 @@ export async function streamCompletion({
 
     const body = {
       model: modelId,
-      max_tokens: thinkMode ? 12000 : 4096,
+      max_tokens: thinkMode ? 12000 : 8192,
       stream: true,
       messages: anthropicMessages,
     };
@@ -344,7 +461,7 @@ export async function streamCompletion({
     ? `${cleanBase}/chat/completions`
     : `${cleanBase}/v1/chat/completions`;
 
-  const openAiMessages = messages.map((m) => {
+  const openAiMessages = fittedMessages.map((m) => {
     const attachments = m.attachments || [];
     if (attachments.length === 0) {
       return { role: m.role, content: m.content };
@@ -357,11 +474,24 @@ export async function streamCompletion({
           type: 'image_url',
           image_url: { url: `data:${att.mimeType};base64,${att.base64Data}` },
         });
-      } else if (att.extractedText) {
-        parts.push({
-          type: 'text',
-          text: `[Attached file: ${att.fileName}]\n${att.extractedText}`,
-        });
+      } else {
+        if (att.extractedText) {
+          parts.push({
+            type: 'text',
+            text: `[Attached file: ${att.fileName}]\n${att.extractedText}`,
+          });
+        }
+        if (Array.isArray(att.pageImagesBase64) && att.pageImagesBase64.length > 0) {
+          if (!att.extractedText) {
+            parts.push({ type: 'text', text: `[Attached PDF pages for ${att.fileName}]` });
+          }
+          for (const pageB64 of att.pageImagesBase64) {
+            parts.push({
+              type: 'image_url',
+              image_url: { url: `data:image/jpeg;base64,${pageB64}` },
+            });
+          }
+        }
       }
     }
     return { role: m.role, content: parts };
@@ -377,7 +507,7 @@ export async function streamCompletion({
     stream: true,
     messages: payloadMessages,
   };
-  if (thinkMode && (modelId.startsWith('o1') || modelId.startsWith('o3') || modelId.startsWith('o4') || modelId.includes('gpt-5'))) {
+  if (thinkMode && (modelId.startsWith('o1') || modelId.startsWith('o3') || modelId.startsWith('o4') || modelId.includes('gpt-5') || modelId.includes('gpt5') || modelId.includes('gpt-6') || modelId.includes('gpt6'))) {
     body.reasoning_effort = 'medium';
   } else if (thinkMode && providerType === 'OPENROUTER') {
     body.include_reasoning = true;

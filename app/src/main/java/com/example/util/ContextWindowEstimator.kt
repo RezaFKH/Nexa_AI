@@ -18,9 +18,9 @@ data class ContextUsage(
 
 object ContextWindowEstimator {
     private const val DEFAULT_CONTEXT_WINDOW = 128_000
-    private const val IMAGE_ATTACHMENT_TOKENS = 258
-    private const val FILE_METADATA_TOKENS = 32
-    private const val MESSAGE_OVERHEAD_TOKENS = 4
+    internal const val IMAGE_ATTACHMENT_TOKENS = 258
+    internal const val FILE_METADATA_TOKENS = 32
+    internal const val MESSAGE_OVERHEAD_TOKENS = 4
 
     fun estimateTokens(text: String): Int {
         if (text.isBlank()) return 0
@@ -33,18 +33,48 @@ object ContextWindowEstimator {
         return ceil(estimated).toInt().coerceAtLeast(1)
     }
 
+    fun takeUpToTokens(text: String, maxTokens: Int): String {
+        if (text.isEmpty() || maxTokens <= 0) return ""
+        if (estimateTokens(text) <= maxTokens) return text
+
+        var units = 0.0
+        val limitUnits = maxTokens.toDouble()
+        var endIndex = 0
+        for (i in text.indices) {
+            val step = if (text[i].code <= 127) 0.25 else 0.5
+            if (units + step > limitUnits) break
+            units += step
+            endIndex = i + 1
+        }
+        if (endIndex <= 0) return ""
+        if (endIndex < text.length) {
+            val searchStart = (endIndex - 120).coerceAtLeast(0)
+            val slice = text.substring(searchStart, endIndex)
+            val breakIdx = maxOf(slice.lastIndexOf('\n'), slice.lastIndexOf(' '))
+            if (breakIdx > 0) {
+                endIndex = searchStart + breakIdx
+            }
+        }
+        return text.substring(0, endIndex).trimEnd()
+    }
+
     fun estimateAttachmentsTokens(attachments: List<ChatAttachment>): Int {
         var total = 0
         for (att in attachments) {
-            total += if (att.isImage) {
-                IMAGE_ATTACHMENT_TOKENS
-            } else if (!att.extractedText.isNullOrBlank()) {
-                estimateTokens(att.fileName) + estimateTokens(att.extractedText) + 8
-            } else {
-                estimateTokens(att.fileName) + FILE_METADATA_TOKENS
-            }
+            total += estimateSingleAttachmentTokens(att)
         }
         return total
+    }
+
+    fun estimateSingleAttachmentTokens(att: ChatAttachment): Int {
+        return when {
+            att.isImage -> IMAGE_ATTACHMENT_TOKENS
+            !att.extractedText.isNullOrBlank() ->
+                estimateTokens(att.fileName) + estimateTokens(att.extractedText) + 8
+            att.pageImagesBase64.isNotEmpty() ->
+                estimateTokens(att.fileName) + (att.pageImagesBase64.size * IMAGE_ATTACHMENT_TOKENS) + 8
+            else -> estimateTokens(att.fileName) + FILE_METADATA_TOKENS
+        }
     }
 
     fun calculateUsage(

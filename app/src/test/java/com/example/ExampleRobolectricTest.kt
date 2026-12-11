@@ -148,4 +148,42 @@ class ExampleRobolectricTest {
       db.close()
     }
   }
+
+  @Test
+  fun `gateway parses model context window fields and provider defaults`() {
+    val gateway = com.example.data.remote.LlmGateway(okhttp3.OkHttpClient())
+
+    val objMaxInput = org.json.JSONObject().put("max_input_tokens", 272_000)
+    assertEquals(
+      272_000,
+      gateway.parseModelContextWindow(
+        objMaxInput,
+        com.example.data.model.ProviderType.CUSTOM,
+        "GPT6-Luna"
+      )
+    )
+
+    val objNested = org.json.JSONObject().put(
+      "top_provider",
+      org.json.JSONObject().put("context_length", 512_000)
+    )
+    assertEquals(
+      512_000,
+      gateway.parseModelContextWindow(
+        objNested,
+        com.example.data.model.ProviderType.OPENROUTER,
+        "custom-model"
+      )
+    )
+
+    val objOmitted = org.json.JSONObject()
+    assertEquals(
+      400_000,
+      gateway.parseModelContextWindow(
+        objOmitted,
+        com.example.data.model.ProviderType.OPENAI,
+        "GPT6-Luna"
+      )
+    )
+  }
 }

@@ -53,7 +53,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,13 +67,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.data.model.ChatConversation
 import com.example.ui.theme.EmeraldLive
+import com.example.ui.theme.VazirmatnFontFamily
+import com.example.util.BidiTextHelper
+import kotlinx.coroutines.delay
 
 @Composable
 fun ChatDrawerContent(
@@ -79,6 +93,7 @@ fun ChatDrawerContent(
     searchQuery: String,
     skillsCount: Int,
     backendEnabled: Boolean,
+    isDrawerVisible: Boolean = true,
     onSearchChange: (String) -> Unit,
     onNewChat: () -> Unit,
     onSelectConversation: (String) -> Unit,
@@ -94,6 +109,27 @@ fun ChatDrawerContent(
     var renameText by remember { mutableStateOf("") }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedForBackup by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                nowMillis = System.currentTimeMillis()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(isDrawerVisible, conversations.firstOrNull()?.updatedAt) {
+        nowMillis = System.currentTimeMillis()
+        if (!isDrawerVisible) return@LaunchedEffect
+        while (true) {
+            delay(5_000L)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
 
     ModalDrawerSheet(
         drawerContainerColor = MaterialTheme.colorScheme.surface,
@@ -173,6 +209,11 @@ fun ChatDrawerContent(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(17.dp)
                 )
+                val appIsRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+                val searchHasPersian = remember(searchQuery) { BidiTextHelper.hasPersianScript(searchQuery) }
+                val searchIsRtl = remember(searchQuery, appIsRtl) {
+                    BidiTextHelper.isRtlLine(searchQuery, fallbackRtl = appIsRtl)
+                }
                 Box(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.CenterStart
@@ -180,24 +221,39 @@ fun ChatDrawerContent(
                     if (searchQuery.isEmpty()) {
                         Text(
                             text = stringResource(R.string.search_chats_hint),
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                textDirection = if (appIsRtl) TextDirection.Rtl else TextDirection.Ltr,
+                                textAlign = TextAlign.Start
+                            ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
-                    BasicTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchChange,
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodySmall.copy(
-                            color = MaterialTheme.colorScheme.onSurface
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("drawer_search_input")
-                    )
+                    CompositionLocalProvider(
+                        LocalLayoutDirection provides BidiTextHelper.layoutDirectionFor(searchIsRtl)
+                    ) {
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontFamily = if (searchHasPersian) {
+                                    VazirmatnFontFamily
+                                } else {
+                                    MaterialTheme.typography.bodySmall.fontFamily
+                                },
+                                textDirection = if (searchIsRtl) TextDirection.Rtl else TextDirection.Ltr,
+                                textAlign = TextAlign.Start
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("drawer_search_input")
+                        )
+                    }
                 }
                 if (searchQuery.isNotEmpty()) {
                     Box(
@@ -380,6 +436,7 @@ fun ChatDrawerContent(
                         ConversationHistoryRow(
                             conversation = conv,
                             matchedSnippet = matchedSnippets[conv.id],
+                            nowMillis = nowMillis,
                             isSelected = conv.id == activeConversationId,
                             selectionMode = selectionMode,
                             isCheckedForBackup = isChecked,
@@ -527,6 +584,7 @@ fun ChatDrawerContent(
 private fun ConversationHistoryRow(
     conversation: ChatConversation,
     matchedSnippet: String?,
+    nowMillis: Long,
     isSelected: Boolean,
     selectionMode: Boolean,
     isCheckedForBackup: Boolean,
@@ -569,52 +627,83 @@ private fun ConversationHistoryRow(
                 onCheckedChange = { onClick() }
             )
         }
+        val appIsRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        val titleIsRtl = remember(conversation.title, appIsRtl) {
+            BidiTextHelper.isRtlLine(conversation.title, fallbackRtl = appIsRtl)
+        }
+        val displayTitle = remember(conversation.title, titleIsRtl) {
+            BidiTextHelper.isolateLtrRuns(conversation.title, titleIsRtl)
+        }
+
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            CompositionLocalProvider(
+                LocalLayoutDirection provides BidiTextHelper.layoutDirectionFor(titleIsRtl)
             ) {
-                if (isSelected) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (isSelected) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                    }
+                    if (conversation.isPinned) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                    Text(
+                        text = displayTitle,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            textDirection = if (titleIsRtl) TextDirection.Rtl else TextDirection.Ltr,
+                            textAlign = TextAlign.Start
+                        ),
+                        color = if (isSelected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                 }
-                if (conversation.isPinned) {
-                    Icon(
-                        imageVector = Icons.Rounded.PushPin,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(13.dp)
-                    )
-                }
-                Text(
-                    text = conversation.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = if (isSelected) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
             val secondaryPreview = matchedSnippet ?: conversation.previewText
             if (secondaryPreview.isNotBlank()) {
-                Text(
-                    text = secondaryPreview,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (matchedSnippet != null) {
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                val previewIsRtl = remember(secondaryPreview, appIsRtl) {
+                    BidiTextHelper.isRtlLine(secondaryPreview, fallbackRtl = appIsRtl)
+                }
+                val displayPreview = remember(secondaryPreview, previewIsRtl) {
+                    BidiTextHelper.isolateLtrRuns(secondaryPreview, previewIsRtl)
+                }
+                CompositionLocalProvider(
+                    LocalLayoutDirection provides BidiTextHelper.layoutDirectionFor(previewIsRtl)
+                ) {
+                    Text(
+                        text = displayPreview,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            textDirection = if (previewIsRtl) TextDirection.Rtl else TextDirection.Ltr,
+                            textAlign = TextAlign.Start
+                        ),
+                        color = if (matchedSnippet != null) {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -636,7 +725,7 @@ private fun ConversationHistoryRow(
                     )
                 }
                 Text(
-                    text = formatRelativeTimestamp(conversation.updatedAt),
+                    text = formatRelativeTimestamp(conversation.updatedAt, nowMillis),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                     maxLines = 1
@@ -717,8 +806,8 @@ private fun ConversationHistoryRow(
 }
 
 @Composable
-private fun formatRelativeTimestamp(timestampMillis: Long): String {
-    val diff = (System.currentTimeMillis() - timestampMillis).coerceAtLeast(0L)
+private fun formatRelativeTimestamp(timestampMillis: Long, nowMillis: Long): String {
+    val diff = (nowMillis - timestampMillis).coerceAtLeast(0L)
     val minutes = diff / 60_000L
     val hours = diff / 3_600_000L
     val days = diff / 86_400_000L

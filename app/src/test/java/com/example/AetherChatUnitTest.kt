@@ -16,13 +16,18 @@ import com.example.data.remote.AcademicSource
 import com.example.data.remote.DiscoveredModel
 import com.example.data.remote.LlmGateway
 import com.example.data.remote.WebSearchClient
+import com.example.ui.components.MarkdownBlock
+import com.example.ui.components.TableAlignment
+import com.example.ui.components.parseMarkdownBlocks
 import com.example.ui.theme.AppLanguage
 import com.example.ui.theme.ThemeMode
 import com.example.ui.viewmodel.SettingsUiState
 import com.example.util.AttachmentHelper
 import com.example.util.BidiTextHelper
 import com.example.util.ContextWindowEstimator
+import com.example.util.LatexMathFormatter
 import com.example.util.LocaleHelper
+import com.example.util.MathDisplayNode
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.OkHttpClient
@@ -316,5 +321,127 @@ class AetherChatUnitTest {
         val multiName = manager.suggestedFileName(3, null, 1_765_400_000_000L)
         assertTrue(multiName.startsWith("nexaai_backup_3chats_"))
         assertTrue(multiName.endsWith(".json"))
+    }
+
+    @Test
+    fun `latex math formatter converts display formulas, inline math, fractions, and matrices readably`() {
+        val sample = """\phi(x) = \big(\phi_1(x), \phi_2(x), \ldots, \phi_n(x)\big)"""
+        val formatted = LatexMathFormatter.formatPlainReadableMath(sample)
+        assertEquals("φ(x) = (φ1(x), φ2(x), …, φn(x))", formatted)
+        assertFalse(formatted.contains("\\"))
+
+        val nodes = LatexMathFormatter.parseDisplayNodes("""y = \frac{a + b}{c + d}""")
+        assertEquals(2, nodes.size)
+        assertTrue(nodes[1] is MathDisplayNode.Fraction)
+        val frac = nodes[1] as MathDisplayNode.Fraction
+        assertEquals("a + b", frac.numeratorLatex)
+        assertEquals("c + d", frac.denominatorLatex)
+
+        val matrixNodes = LatexMathFormatter.parseDisplayNodes("""\begin{pmatrix} 1 & 0 \\ 0 & 1 \end{pmatrix}""")
+        assertEquals(1, matrixNodes.size)
+        val mat = matrixNodes[0] as MathDisplayNode.Matrix
+        assertEquals("(", mat.leftBracket)
+        assertEquals(")", mat.rightBracket)
+        assertEquals(listOf(listOf("1", "0"), listOf("0", "1")), mat.rows)
+
+        // Currency amounts should not be treated as inline math, while real formulas should
+        val currency = LatexMathFormatter.formatInlineTextWithMath("Price is $10 to $20 today.", isRtlContext = false)
+        assertTrue(currency.contains("$10 to $20"))
+
+        val rtlWithMath = LatexMathFormatter.formatInlineTextWithMath("فرمول \\(x^2 + \\alpha\\) است", isRtlContext = true)
+        assertTrue(rtlWithMath.contains("\u2066x2 + α\u2069"))
+    }
+
+    @Test
+    fun `markdown parser extracts display math blocks, dividers, and persian tables cleanly`() {
+        val md = """
+            ---
+            جدول مقایسه کلی
+            | ویژگی | تلگرام اصلی (Telegram) | تلگراف (Telegraph)
+            :--- | :--- | :---
+            مصرف باتری | بسیار کم و بهینه | متوسط رو به بالا
+            | امنیت کدهای زمینه | تایید شده | دارای کدهای شخص ثالث |
+            ---
+            \[\phi(x) = \big(\phi_1(x), \phi_2(x), \ldots, \phi_n(x)\big)\]
+        """.trimIndent()
+
+        val blocks = parseMarkdownBlocks(md)
+        assertTrue(blocks.any { it is MarkdownBlock.DividerBlock })
+        val table = blocks.filterIsInstance<MarkdownBlock.TableBlock>().single()
+        assertEquals(listOf("ویژگی", "تلگرام اصلی (Telegram)", "تلگراف (Telegraph)"), table.headers)
+        assertEquals(listOf(TableAlignment.LEFT, TableAlignment.LEFT, TableAlignment.LEFT), table.alignments)
+        assertEquals(2, table.rows.size)
+        assertEquals("مصرف باتری", table.rows[0][0])
+        assertEquals("دارای کدهای شخص ثالث", table.rows[1][2])
+
+        val mathBlock = blocks.filterIsInstance<MarkdownBlock.MathBlock>().single()
+        assertEquals("""\phi(x) = \big(\phi_1(x), \phi_2(x), \ldots, \phi_n(x)\big)""", mathBlock.latex)
+    }
+
+    @Test
+    fun `full 46-page pdf text is preserved without 32k truncation and fitted to model maximum input`() {
+        // 46 pages * ~3000 chars = ~138,000 chars (well above old 32,000 cap)
+        val pageChunk = "Section overview with technical analysis and financial figures. ".repeat(48)
+        val pages = (1..46).map { idx -> "PageMarker_$idx $pageChunk" }
+        val extracted = AttachmentHelper.formatPdfPagesText(pages, totalPages = 46)!!
+
+        assertTrue(extracted.length > 100_000)
+        assertTrue(extracted.contains("[Page 1/46]"))
+        assertTrue(extracted.contains("[Page 46/46]"))
+        assertTrue(extracted.contains("PageMarker_46"))
+        assertFalse(extracted.contains("[truncated]"))
+
+        val gateway = LlmGateway(OkHttpClient())
+
+        // With 128K or 400K context window, all 46 pages pass untouched
+        val pdfAttachment = ChatAttachment(
+            id = "pdf-46",
+            fileName = "report_46_pages.pdf",
+            mimeType = "application/pdf",
+            sizeBytes = 5_700_000L,
+            extractedText = extracted
+        )
+        val userMsg = ChatMessage(
+            id = "u1",
+            conversationId = "c1",
+            role = MessageRole.USER,
+            content = "Summarize every section of this 46-page PDF.",
+            attachments = listOf(pdfAttachment)
+        )
+        val fullPayload = gateway.fitToModelInputBudget(
+            maxInputTokens = 128_000,
+            systemPrompt = "Be thorough.",
+            history = listOf(userMsg),
+            latestAttachments = listOf(pdfAttachment)
+        )
+        assertEquals(1, fullPayload.messages.size)
+        val sentText = fullPayload.messages[0].attachments[0].extractedText!!
+        assertEquals(extracted, sentText)
+        assertTrue(sentText.contains("PageMarker_46"))
+
+        // When document genuinely exceeds a smaller model's max input (e.g., 4,000 tokens), it fits cleanly to the limit
+        val olderMsg = ChatMessage(
+            id = "u0",
+            conversationId = "c1",
+            role = MessageRole.USER,
+            content = "Earlier long message context that should be dropped when budget overflows. ".repeat(12)
+        )
+        val fittedSmall = gateway.fitToModelInputBudget(
+            maxInputTokens = 4_000,
+            systemPrompt = "Be thorough.",
+            history = listOf(olderMsg, userMsg),
+            latestAttachments = listOf(pdfAttachment)
+        )
+        // Older message dropped first to maximize room for the attached file
+        assertEquals(1, fittedSmall.messages.size)
+        val trimmedText = fittedSmall.messages[0].attachments[0].extractedText!!
+        assertTrue(trimmedText.contains("Input fitted to model maximum of 4000 tokens"))
+        assertTrue(ContextWindowEstimator.estimateTokens(trimmedText) <= 4_000)
+
+        // Mixed Persian/ASCII prefix cutting stays within token budget
+        val mixedSample = "سلام دنیا این یک متن آزمایشی طولانی است. ".repeat(200)
+        val capped = ContextWindowEstimator.takeUpToTokens(mixedSample, 120)
+        assertTrue(ContextWindowEstimator.estimateTokens(capped) <= 120)
+        assertTrue(capped.isNotEmpty())
     }
 }

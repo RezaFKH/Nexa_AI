@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.util.BidiTextHelper
+import com.example.util.LatexMathFormatter
 
 @Composable
 fun ThinkingAccordion(
@@ -151,7 +152,7 @@ fun ThinkingAccordion(
                     lines.forEach { line ->
                         if (line.isBlank()) return@forEach
                         val isRtl = BidiTextHelper.isRtlLine(line, dominantRtl)
-                        val displayLine = BidiTextHelper.isolateLtrRuns(line, isRtl)
+                        val displayLine = LatexMathFormatter.formatInlineTextWithMath(line, isRtl)
                         CompositionLocalProvider(
                             LocalLayoutDirection provides BidiTextHelper.layoutDirectionFor(isRtl)
                         ) {

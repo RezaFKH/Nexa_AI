@@ -6,6 +6,7 @@ import com.example.data.model.ChatMessage
 import com.example.data.model.GroundingSource
 import com.example.data.model.MessageRole
 import com.example.data.model.ProviderType
+import com.example.util.ContextWindowEstimator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -41,6 +42,17 @@ data class DiscoveredModel(
     val supportsFiles: Boolean,
     val supportsSearchGrounding: Boolean = false,
     val contextWindow: Int
+)
+
+internal data class FittedChatMessage(
+    val role: MessageRole,
+    val content: String,
+    val attachments: List<ChatAttachment>
+)
+
+internal data class FittedInputPayload(
+    val systemPrompt: String,
+    val messages: List<FittedChatMessage>
 )
 
 class LlmGateway(private val okHttpClient: OkHttpClient) {
@@ -86,7 +98,7 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
                 val rawName = obj.optString("name")
                 val modelId = rawName.removePrefix("models/")
                 val displayName = obj.optString("displayName").ifBlank { modelId }
-                val inputLimit = obj.optInt("inputTokenLimit", 1048576)
+                val inputLimit = parseModelContextWindow(obj, ProviderType.GEMINI, modelId)
                 val thinkingFlag = obj.optBoolean("thinking", false)
                 result += DiscoveredModel(
                     modelId = modelId,
@@ -144,7 +156,7 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
                     supportsVision = true,
                     supportsFiles = true,
                     supportsSearchGrounding = true,
-                    contextWindow = 200000
+                    contextWindow = parseModelContextWindow(obj, ProviderType.ANTHROPIC, id)
                 )
             }
             if (result.isEmpty()) throw IOException("No models returned for this Anthropic key.")
@@ -181,7 +193,7 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
                     continue
                 }
                 val displayName = obj.optString("name").ifBlank { id }
-                val ctx = obj.optInt("context_length", obj.optInt("context_window", 128000))
+                val ctx = parseModelContextWindow(obj, providerType, id)
                 result += DiscoveredModel(
                     modelId = id,
                     displayName = displayName,
@@ -194,6 +206,51 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
             }
             if (result.isEmpty()) throw IOException("No chat models returned from $url")
             return result.sortedBy { it.displayName }
+        }
+    }
+
+    internal fun parseModelContextWindow(
+        obj: JSONObject,
+        providerType: ProviderType,
+        modelId: String
+    ): Int {
+        val directKeys = listOf(
+            "inputTokenLimit",
+            "input_token_limit",
+            "max_input_tokens",
+            "max_prompt_tokens",
+            "context_length",
+            "context_window",
+            "max_context_length",
+            "max_model_len",
+            "n_ctx"
+        )
+        for (key in directKeys) {
+            val value = obj.optInt(key, -1)
+            if (value > 0) return value
+        }
+        val nestedObjects = listOf(
+            obj.optJSONObject("top_provider"),
+            obj.optJSONObject("limits"),
+            obj.optJSONObject("architecture")
+        )
+        for (nested in nestedObjects) {
+            if (nested == null) continue
+            for (key in directKeys) {
+                val value = nested.optInt(key, -1)
+                if (value > 0) return value
+            }
+        }
+        val lower = modelId.lowercase(Locale.ROOT)
+        return when {
+            providerType == ProviderType.GEMINI || lower.contains("gemini-") -> 1_048_576
+            providerType == ProviderType.ANTHROPIC || lower.contains("claude") -> 200_000
+            lower.contains("gpt-4.1") -> 1_047_576
+            lower.contains("gpt-6") || lower.contains("gpt6") || lower.contains("gpt-5") || lower.contains("gpt5") -> 400_000
+            lower.startsWith("o1") || lower.startsWith("o3") || lower.startsWith("o4") -> 200_000
+            lower.contains("grok-4") -> 256_000
+            lower.contains("grok-3") -> 131_072
+            else -> 128_000
         }
     }
 
@@ -219,6 +276,7 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
                     baseUrl = cleanBase,
                     apiKey = cleanKey,
                     modelId = model.modelId,
+                    maxInputTokens = model.contextWindow,
                     history = history,
                     latestAttachments = pendingAttachments,
                     supportsThinking = model.supportsThinking,
@@ -226,12 +284,22 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
                     searchGrounding = enableSearch,
                     systemPrompt = systemPrompt
                 )
-                ProviderType.ANTHROPIC -> buildAnthropicRequest(cleanBase, cleanKey, model.modelId, history, pendingAttachments, enableThink, systemPrompt)
+                ProviderType.ANTHROPIC -> buildAnthropicRequest(
+                    baseUrl = cleanBase,
+                    apiKey = cleanKey,
+                    modelId = model.modelId,
+                    maxInputTokens = model.contextWindow,
+                    history = history,
+                    latestAttachments = pendingAttachments,
+                    thinkMode = enableThink,
+                    systemPrompt = systemPrompt
+                )
                 else -> buildOpenAiRequest(
                     providerType = providerType,
                     baseUrl = cleanBase,
                     apiKey = cleanKey,
                     modelId = model.modelId,
+                    maxInputTokens = model.contextWindow,
                     history = history,
                     latestAttachments = pendingAttachments,
                     supportsThinking = model.supportsThinking,
@@ -288,10 +356,178 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
         awaitClose { call.cancel() }
     }.flowOn(Dispatchers.IO)
 
+    internal fun fitToModelInputBudget(
+        maxInputTokens: Int,
+        systemPrompt: String,
+        history: List<ChatMessage>,
+        latestAttachments: List<ChatAttachment>
+    ): FittedInputPayload {
+        val totalBudget = maxInputTokens.coerceAtLeast(1024)
+        var cleanSystem = systemPrompt.trim()
+        var systemTokens = 0
+        if (cleanSystem.isNotEmpty()) {
+            val rawSystemTokens = ContextWindowEstimator.estimateTokens(cleanSystem) +
+                ContextWindowEstimator.MESSAGE_OVERHEAD_TOKENS
+            val maxSystemTokens = (totalBudget / 3).coerceAtLeast(256)
+            if (rawSystemTokens > maxSystemTokens) {
+                cleanSystem = ContextWindowEstimator.takeUpToTokens(
+                    cleanSystem,
+                    (maxSystemTokens - ContextWindowEstimator.MESSAGE_OVERHEAD_TOKENS).coerceAtLeast(64)
+                )
+            }
+            systemTokens = ContextWindowEstimator.estimateTokens(cleanSystem) +
+                ContextWindowEstimator.MESSAGE_OVERHEAD_TOKENS
+        }
+
+        val validHistory = history.filter { it.errorMessage == null }
+        if (validHistory.isEmpty()) {
+            return FittedInputPayload(systemPrompt = cleanSystem, messages = emptyList())
+        }
+
+        var remainingBudget = (totalBudget - systemTokens).coerceAtLeast(256)
+        val lastMsg = validHistory.last()
+        val effectiveLastAttachments = if (lastMsg.role == MessageRole.USER && latestAttachments.isNotEmpty()) {
+            latestAttachments
+        } else {
+            lastMsg.attachments
+        }
+
+        val fittedLast = fitSingleMessageToBudget(
+            message = lastMsg,
+            attachments = effectiveLastAttachments,
+            budgetTokens = remainingBudget,
+            modelMaxInputTokens = totalBudget
+        )
+        val lastUsedTokens = estimateFittedMessageTokens(fittedLast)
+        remainingBudget = (remainingBudget - lastUsedTokens).coerceAtLeast(0)
+
+        val selectedOlder = mutableListOf<FittedChatMessage>()
+        for (i in (validHistory.size - 2) downTo 0) {
+            if (remainingBudget <= ContextWindowEstimator.MESSAGE_OVERHEAD_TOKENS) break
+            val msg = validHistory[i]
+            val fullMsgTokens = ContextWindowEstimator.MESSAGE_OVERHEAD_TOKENS +
+                ContextWindowEstimator.estimateTokens(msg.content) +
+                ContextWindowEstimator.estimateAttachmentsTokens(msg.attachments)
+            if (fullMsgTokens <= remainingBudget) {
+                selectedOlder += FittedChatMessage(msg.role, msg.content, msg.attachments)
+                remainingBudget -= fullMsgTokens
+            } else {
+                // Keep conversation turn text if only old heavy attachments caused overflow
+                val textOnlyTokens = ContextWindowEstimator.MESSAGE_OVERHEAD_TOKENS +
+                    ContextWindowEstimator.estimateTokens(msg.content) +
+                    (msg.attachments.size * ContextWindowEstimator.FILE_METADATA_TOKENS)
+                if (msg.attachments.isNotEmpty() && textOnlyTokens <= remainingBudget) {
+                    val lightweightAtts = msg.attachments.map { att ->
+                        att.copy(
+                            extractedText = null,
+                            base64Data = null,
+                            pageImagesBase64 = emptyList()
+                        )
+                    }
+                    selectedOlder += FittedChatMessage(msg.role, msg.content, lightweightAtts)
+                    remainingBudget -= textOnlyTokens
+                } else {
+                    break
+                }
+            }
+        }
+
+        return FittedInputPayload(
+            systemPrompt = cleanSystem,
+            messages = selectedOlder.asReversed() + fittedLast
+        )
+    }
+
+    private fun fitSingleMessageToBudget(
+        message: ChatMessage,
+        attachments: List<ChatAttachment>,
+        budgetTokens: Int,
+        modelMaxInputTokens: Int
+    ): FittedChatMessage {
+        val available = (budgetTokens - ContextWindowEstimator.MESSAGE_OVERHEAD_TOKENS).coerceAtLeast(64)
+        val contentTokens = ContextWindowEstimator.estimateTokens(message.content)
+        val attachmentsTokens = ContextWindowEstimator.estimateAttachmentsTokens(attachments)
+        if (contentTokens + attachmentsTokens <= available) {
+            return FittedChatMessage(message.role, message.content, attachments)
+        }
+
+        var remaining = available
+        val maxContentBudget = if (attachments.isEmpty()) available else maxOf(256, (available * 0.4).toInt())
+        val fittedContent = if (contentTokens <= maxContentBudget) {
+            message.content
+        } else {
+            ContextWindowEstimator.takeUpToTokens(message.content, maxContentBudget)
+        }
+        remaining = (remaining - ContextWindowEstimator.estimateTokens(fittedContent)).coerceAtLeast(0)
+
+        if (attachments.isEmpty()) {
+            return FittedChatMessage(message.role, fittedContent, emptyList())
+        }
+
+        // First allocate to lightweight attachments (images/small files), then divide remaining across large text attachments
+        val estimatedPerAtt = attachments.map { ContextWindowEstimator.estimateSingleAttachmentTokens(it) }
+        val fittedAttachments = attachments.toMutableList()
+        val textHeavyIndices = attachments.indices.filter { idx ->
+            !attachments[idx].extractedText.isNullOrBlank() || attachments[idx].pageImagesBase64.isNotEmpty()
+        }
+
+        attachments.forEachIndexed { idx, att ->
+            if (idx !in textHeavyIndices) {
+                val cost = estimatedPerAtt[idx]
+                remaining = (remaining - cost).coerceAtLeast(0)
+            }
+        }
+
+        var unallocatedIndices = textHeavyIndices
+        var budgetPool = remaining
+        // Iteratively preserve smaller attachments intact before capping larger ones
+        while (unallocatedIndices.isNotEmpty()) {
+            val fairShare = (budgetPool / unallocatedIndices.size).coerceAtLeast(0)
+            val fitsUnderShare = unallocatedIndices.filter { estimatedPerAtt[it] <= fairShare }
+            if (fitsUnderShare.isEmpty()) break
+            fitsUnderShare.forEach { idx ->
+                budgetPool = (budgetPool - estimatedPerAtt[idx]).coerceAtLeast(0)
+            }
+            unallocatedIndices = unallocatedIndices.filterNot { it in fitsUnderShare }
+        }
+
+        if (unallocatedIndices.isNotEmpty()) {
+            val shareEach = (budgetPool / unallocatedIndices.size).coerceAtLeast(0)
+            for (idx in unallocatedIndices) {
+                val att = attachments[idx]
+                val extracted = att.extractedText
+                if (!extracted.isNullOrBlank()) {
+                    val notice = "\n...[Input fitted to model maximum of $modelMaxInputTokens tokens]"
+                    val overhead = ContextWindowEstimator.estimateTokens(att.fileName) +
+                        ContextWindowEstimator.estimateTokens(notice) + 16
+                    val textBudget = (shareEach - overhead).coerceAtLeast(32)
+                    val trimmedText = ContextWindowEstimator.takeUpToTokens(extracted, textBudget) + notice
+                    fittedAttachments[idx] = att.copy(extractedText = trimmedText)
+                } else if (att.pageImagesBase64.isNotEmpty()) {
+                    val overhead = ContextWindowEstimator.estimateTokens(att.fileName) + 16
+                    val pagesAllowed = ((shareEach - overhead) / ContextWindowEstimator.IMAGE_ATTACHMENT_TOKENS)
+                        .coerceAtLeast(1)
+                    fittedAttachments[idx] = att.copy(
+                        pageImagesBase64 = att.pageImagesBase64.take(pagesAllowed)
+                    )
+                }
+            }
+        }
+
+        return FittedChatMessage(message.role, fittedContent, fittedAttachments)
+    }
+
+    private fun estimateFittedMessageTokens(msg: FittedChatMessage): Int {
+        return ContextWindowEstimator.MESSAGE_OVERHEAD_TOKENS +
+            ContextWindowEstimator.estimateTokens(msg.content) +
+            ContextWindowEstimator.estimateAttachmentsTokens(msg.attachments)
+    }
+
     private fun buildGeminiRequest(
         baseUrl: String,
         apiKey: String,
         modelId: String,
+        maxInputTokens: Int,
         history: List<ChatMessage>,
         latestAttachments: List<ChatAttachment>,
         supportsThinking: Boolean,
@@ -300,16 +536,17 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
         systemPrompt: String
     ): Request {
         val url = "$baseUrl/v1beta/models/${URLEncoder.encode(modelId, "UTF-8")}:streamGenerateContent?alt=sse&key=${URLEncoder.encode(apiKey, "UTF-8")}"
+        val fitted = fitToModelInputBudget(maxInputTokens, systemPrompt, history, latestAttachments)
         val contents = JSONArray()
-        history.forEachIndexed { idx, msg ->
-            val isLastUser = idx == history.lastIndex && msg.role == MessageRole.USER
-            val atts = if (isLastUser && latestAttachments.isNotEmpty()) latestAttachments else msg.attachments
+        fitted.messages.forEach { msg ->
             val parts = JSONArray()
             if (msg.content.isNotBlank()) {
                 parts.put(JSONObject().put("text", msg.content))
             }
-            atts.forEach { att ->
-                if (!att.base64Data.isNullOrBlank()) {
+            msg.attachments.forEach { att ->
+                val canInlineBinary = !att.base64Data.isNullOrBlank() &&
+                    (att.mimeType != "application/pdf" || att.base64Data.length <= 19_500_000)
+                if (canInlineBinary) {
                     parts.put(
                         JSONObject().put(
                             "inlineData",
@@ -325,6 +562,18 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
                             "[Attached file: ${att.fileName}]\n${att.extractedText}"
                         )
                     )
+                } else if (att.pageImagesBase64.isNotEmpty()) {
+                    parts.put(JSONObject().put("text", "[Attached PDF pages for ${att.fileName}]"))
+                    att.pageImagesBase64.forEach { pageB64 ->
+                        parts.put(
+                            JSONObject().put(
+                                "inlineData",
+                                JSONObject()
+                                    .put("mimeType", "image/jpeg")
+                                    .put("data", pageB64)
+                            )
+                        )
+                    }
                 }
             }
             if (parts.length() == 0) parts.put(JSONObject().put("text", " "))
@@ -336,12 +585,12 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
         }
 
         val payload = JSONObject().put("contents", contents)
-        if (systemPrompt.isNotBlank()) {
+        if (fitted.systemPrompt.isNotBlank()) {
             payload.put(
                 "systemInstruction",
                 JSONObject().put(
                     "parts",
-                    JSONArray().put(JSONObject().put("text", systemPrompt.trim()))
+                    JSONArray().put(JSONObject().put("text", fitted.systemPrompt))
                 )
             )
         }
@@ -378,18 +627,18 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
         baseUrl: String,
         apiKey: String,
         modelId: String,
+        maxInputTokens: Int,
         history: List<ChatMessage>,
         latestAttachments: List<ChatAttachment>,
         thinkMode: Boolean,
         systemPrompt: String
     ): Request {
         val url = "$baseUrl/v1/messages"
+        val fitted = fitToModelInputBudget(maxInputTokens, systemPrompt, history, latestAttachments)
         val messages = JSONArray()
-        history.forEachIndexed { idx, msg ->
-            val isLastUser = idx == history.lastIndex && msg.role == MessageRole.USER
-            val atts = if (isLastUser && latestAttachments.isNotEmpty()) latestAttachments else msg.attachments
+        fitted.messages.forEach { msg ->
             val blocks = JSONArray()
-            atts.forEach { att ->
+            msg.attachments.forEach { att ->
                 if (att.isImage && !att.base64Data.isNullOrBlank()) {
                     blocks.put(
                         JSONObject()
@@ -402,7 +651,7 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
                                     .put("data", att.base64Data)
                             )
                     )
-                } else if (att.mimeType == "application/pdf" && !att.base64Data.isNullOrBlank()) {
+                } else if (att.mimeType == "application/pdf" && !att.base64Data.isNullOrBlank() && att.base64Data.length <= 31_000_000) {
                     blocks.put(
                         JSONObject()
                             .put("type", "document")
@@ -420,6 +669,21 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
                             .put("type", "text")
                             .put("text", "[Attached file: ${att.fileName}]\n${att.extractedText}")
                     )
+                } else if (att.pageImagesBase64.isNotEmpty()) {
+                    blocks.put(JSONObject().put("type", "text").put("text", "[Attached PDF pages for ${att.fileName}]"))
+                    att.pageImagesBase64.forEach { pageB64 ->
+                        blocks.put(
+                            JSONObject()
+                                .put("type", "image")
+                                .put(
+                                    "source",
+                                    JSONObject()
+                                        .put("type", "base64")
+                                        .put("media_type", "image/jpeg")
+                                        .put("data", pageB64)
+                                )
+                        )
+                    }
                 }
             }
             if (msg.content.isNotBlank() || blocks.length() == 0) {
@@ -434,12 +698,12 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
 
         val payload = JSONObject()
             .put("model", modelId)
-            .put("max_tokens", if (thinkMode) 12000 else 4096)
+            .put("max_tokens", if (thinkMode) 12000 else 8192)
             .put("stream", true)
             .put("messages", messages)
 
-        if (systemPrompt.isNotBlank()) {
-            payload.put("system", systemPrompt.trim())
+        if (fitted.systemPrompt.isNotBlank()) {
+            payload.put("system", fitted.systemPrompt)
         }
 
         if (thinkMode) {
@@ -464,6 +728,7 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
         baseUrl: String,
         apiKey: String,
         modelId: String,
+        maxInputTokens: Int,
         history: List<ChatMessage>,
         latestAttachments: List<ChatAttachment>,
         supportsThinking: Boolean,
@@ -471,22 +736,21 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
         systemPrompt: String
     ): Request {
         val url = if (baseUrl.endsWith("/v1")) "$baseUrl/chat/completions" else "$baseUrl/v1/chat/completions"
+        val fitted = fitToModelInputBudget(maxInputTokens, systemPrompt, history, latestAttachments)
         val messages = JSONArray()
-        if (systemPrompt.isNotBlank()) {
-            messages.put(JSONObject().put("role", "system").put("content", systemPrompt.trim()))
+        if (fitted.systemPrompt.isNotBlank()) {
+            messages.put(JSONObject().put("role", "system").put("content", fitted.systemPrompt))
         }
-        history.forEachIndexed { idx, msg ->
-            val isLastUser = idx == history.lastIndex && msg.role == MessageRole.USER
-            val atts = if (isLastUser && latestAttachments.isNotEmpty()) latestAttachments else msg.attachments
+        fitted.messages.forEach { msg ->
             val role = if (msg.role == MessageRole.ASSISTANT) "assistant" else "user"
-            if (atts.isEmpty()) {
+            if (msg.attachments.isEmpty()) {
                 messages.put(JSONObject().put("role", role).put("content", msg.content))
             } else {
                 val parts = JSONArray()
                 if (msg.content.isNotBlank()) {
                     parts.put(JSONObject().put("type", "text").put("text", msg.content))
                 }
-                atts.forEach { att ->
+                msg.attachments.forEach { att ->
                     if (att.isImage && !att.base64Data.isNullOrBlank()) {
                         parts.put(
                             JSONObject()
@@ -544,7 +808,8 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
         if (supportsThinking) {
             val lower = modelId.lowercase(Locale.ROOT)
             val isReasoningEffortModel = lower.startsWith("o1") || lower.startsWith("o3") ||
-                lower.startsWith("o4") || lower.contains("gpt-5") || lower.contains("gpt-6")
+                lower.startsWith("o4") || lower.contains("gpt-5") || lower.contains("gpt5") ||
+                lower.contains("gpt-6") || lower.contains("gpt6")
             if (providerType == ProviderType.OPENROUTER) {
                 if (thinkMode) {
                     payload.put("include_reasoning", true)
@@ -688,6 +953,9 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
             id.startsWith("o3") ||
             id.startsWith("o4") ||
             id.contains("gpt-5") ||
+            id.contains("gpt5") ||
+            id.contains("gpt-6") ||
+            id.contains("gpt6") ||
             id.contains("gemini-2.5") ||
             id.contains("gemini-3") ||
             id.contains("gemini-4") ||
@@ -702,7 +970,9 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
         val id = modelId.lowercase(Locale.ROOT)
         return id.contains("gpt-4") ||
             id.contains("gpt-5") ||
+            id.contains("gpt5") ||
             id.contains("gpt-6") ||
+            id.contains("gpt6") ||
             id.contains("luna") ||
             id.startsWith("o1") ||
             id.startsWith("o3") ||

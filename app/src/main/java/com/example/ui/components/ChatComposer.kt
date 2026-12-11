@@ -58,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,12 +85,16 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import coil.compose.AsyncImage
@@ -97,7 +102,9 @@ import com.example.R
 import com.example.data.model.ChatAttachment
 import com.example.data.model.LlmSkill
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.VazirmatnFontFamily
 import com.example.util.AttachmentHelper
+import com.example.util.BidiTextHelper
 import com.example.util.ContextWindowEstimator
 import java.util.Locale
 
@@ -273,6 +280,13 @@ fun ChatComposer(
                 }
             }
 
+            val appIsRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            val hasPersianInput = remember(text) { BidiTextHelper.hasPersianScript(text) }
+            val isRtlInput = remember(text, appIsRtl) {
+                BidiTextHelper.isRtlLine(text, fallbackRtl = appIsRtl)
+            }
+            val inputLayoutDirection = BidiTextHelper.layoutDirectionFor(isRtlInput)
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -291,32 +305,45 @@ fun ChatComposer(
                         } else {
                             stringResource(R.string.composer_placeholder_no_model)
                         },
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            textDirection = if (appIsRtl) TextDirection.Rtl else TextDirection.Ltr,
+                            textAlign = TextAlign.Start
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
-                BasicTextField(
-                    value = text,
-                    onValueChange = onTextChange,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        color = MaterialTheme.colorScheme.onSurface
-                    ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    maxLines = 6,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(inputFocusRequester)
-                        .focusProperties { canFocus = allowFocus }
-                        .onFocusChanged { focusState ->
-                            if (focusState.isFocused) {
-                                wasFocused = true
-                            } else if (wasFocused) {
-                                wasFocused = false
-                                allowFocus = false
+                CompositionLocalProvider(LocalLayoutDirection provides inputLayoutDirection) {
+                    BasicTextField(
+                        value = text,
+                        onValueChange = onTextChange,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontFamily = if (hasPersianInput) {
+                                VazirmatnFontFamily
+                            } else {
+                                MaterialTheme.typography.bodyLarge.fontFamily
+                            },
+                            textDirection = if (isRtlInput) TextDirection.Rtl else TextDirection.Ltr,
+                            textAlign = TextAlign.Start
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        maxLines = 6,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(inputFocusRequester)
+                            .focusProperties { canFocus = allowFocus }
+                            .onFocusChanged { focusState ->
+                                if (focusState.isFocused) {
+                                    wasFocused = true
+                                } else if (wasFocused) {
+                                    wasFocused = false
+                                    allowFocus = false
+                                }
                             }
-                        }
-                        .testTag("chat_composer_input")
-                )
+                            .testTag("chat_composer_input")
+                    )
+                }
             }
 
             Row(

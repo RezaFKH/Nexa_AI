@@ -25,9 +25,13 @@ import kotlin.math.min
 object AttachmentHelper {
     private const val MAX_IMAGE_DIM = 1536
     private const val MAX_PDF_IMAGE_DIM = 1280
-    private const val MAX_PDF_RENDER_PAGES = 3
-    private const val MAX_TEXT_CHARS = 32_000
-    private const val MAX_BINARY_BYTES = 8 * 1024 * 1024L
+    private const val MAX_LARGE_PDF_IMAGE_DIM = 1024
+    private const val MAX_PDF_RENDER_PAGES = 50
+    private const val MAX_PDF_RENDER_TOTAL_BASE64_CHARS = 18 * 1024 * 1024
+    internal const val MAX_EXTRACTED_TEXT_CHARS = 4_000_000
+    private const val MAX_INLINE_PDF_BYTES = 25 * 1024 * 1024L
+    private const val MAX_PDF_BYTES = 50 * 1024 * 1024L
+    private const val MAX_BINARY_BYTES = 32 * 1024 * 1024L
 
     @Volatile
     private var pdfBoxInitialized = false
@@ -68,11 +72,13 @@ object AttachmentHelper {
                     val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
                         ?: error("Could not read PDF bytes")
                     sizeBytes = bytes.size.toLong()
-                    if (sizeBytes > MAX_BINARY_BYTES) {
-                        error("File exceeds 8 MB attachment limit")
+                    if (sizeBytes > MAX_PDF_BYTES) {
+                        error("PDF exceeds 50 MB attachment limit")
                     }
                     effectiveMime = "application/pdf"
-                    base64Data = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    if (sizeBytes <= MAX_INLINE_PDF_BYTES) {
+                        base64Data = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    }
                     extractedText = extractPdfText(context.applicationContext, bytes)
                     if (extractedText.isNullOrBlank() || extractedText.count { !it.isWhitespace() } < 40) {
                         pageImagesBase64 = renderPdfPagesAsJpegBase64(context, uri)
@@ -80,17 +86,13 @@ object AttachmentHelper {
                 } else if (isTextLike(mimeType, fileName)) {
                     val rawText = resolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
                     sizeBytes = rawText.toByteArray().size.toLong()
-                    extractedText = if (rawText.length > MAX_TEXT_CHARS) {
-                        rawText.take(MAX_TEXT_CHARS) + "\n...[truncated]"
-                    } else {
-                        rawText
-                    }
+                    extractedText = capRawTextForMemory(rawText)
                 } else {
                     val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
                         ?: error("Could not read file bytes")
                     sizeBytes = bytes.size.toLong()
                     if (sizeBytes > MAX_BINARY_BYTES) {
-                        error("File exceeds 8 MB attachment limit")
+                        error("File exceeds 32 MB attachment limit")
                     }
                     base64Data = Base64.encodeToString(bytes, Base64.NO_WRAP)
                 }
@@ -108,6 +110,43 @@ object AttachmentHelper {
                 )
             }
         }
+
+    internal fun capRawTextForMemory(
+        rawText: String,
+        maxChars: Int = MAX_EXTRACTED_TEXT_CHARS
+    ): String {
+        return if (rawText.length > maxChars) {
+            rawText.take(maxChars) + "\n...[truncated at memory safety limit]"
+        } else {
+            rawText
+        }
+    }
+
+    internal fun formatPdfPagesText(
+        pageTexts: List<String>,
+        totalPages: Int = pageTexts.size,
+        maxChars: Int = MAX_EXTRACTED_TEXT_CHARS
+    ): String? {
+        if (pageTexts.isEmpty() || totalPages <= 0) return null
+        val sb = StringBuilder()
+        pageTexts.forEachIndexed { index, rawPageText ->
+            val pageText = rawPageText.trim()
+            if (pageText.isNotBlank()) {
+                sb.append("[Page ").append(index + 1).append('/').append(totalPages).append("]\n")
+                sb.append(pageText).append("\n\n")
+            }
+            if (sb.length >= maxChars) {
+                val capped = sb.toString().trim()
+                return if (capped.length > maxChars) {
+                    capped.take(maxChars) + "\n...[truncated at memory safety limit]"
+                } else {
+                    capped
+                }
+            }
+        }
+        val result = sb.toString().trim()
+        return if (result.isBlank()) null else result
+    }
 
     private fun ensurePdfBox(appContext: Context) {
         if (!pdfBoxInitialized) {
@@ -132,23 +171,17 @@ object AttachmentHelper {
                 val stripper = PDFTextStripper().apply {
                     sortByPosition = true
                 }
-                val sb = StringBuilder()
+                val pageTexts = ArrayList<String>(totalPages)
+                var totalChars = 0
                 for (page in 1..totalPages) {
                     stripper.startPage = page
                     stripper.endPage = page
-                    val pageText = stripper.getText(doc).trim()
-                    if (pageText.isNotBlank()) {
-                        sb.append("[Page ").append(page).append('/').append(totalPages).append("]\n")
-                        sb.append(pageText).append("\n\n")
-                    }
-                    if (sb.length >= MAX_TEXT_CHARS) break
+                    val pageText = stripper.getText(doc)
+                    pageTexts += pageText
+                    totalChars += pageText.length + 24
+                    if (totalChars >= MAX_EXTRACTED_TEXT_CHARS) break
                 }
-                val result = sb.toString().trim()
-                when {
-                    result.isBlank() -> null
-                    result.length > MAX_TEXT_CHARS -> result.take(MAX_TEXT_CHARS) + "\n...[truncated]"
-                    else -> result
-                }
+                formatPdfPagesText(pageTexts, totalPages = totalPages)
             }
         }.getOrNull()
     }
@@ -159,12 +192,15 @@ object AttachmentHelper {
             pfd.use { descriptor ->
                 PdfRenderer(descriptor).use { renderer ->
                     val count = min(renderer.pageCount, MAX_PDF_RENDER_PAGES)
+                    val targetMaxDim = if (count > 10) MAX_LARGE_PDF_IMAGE_DIM else MAX_PDF_IMAGE_DIM
+                    val jpegQuality = if (count > 10) 74 else 82
                     val encoded = mutableListOf<String>()
+                    var accumulatedBase64Chars = 0
                     for (i in 0 until count) {
                         renderer.openPage(i).use { page ->
                             val scale = min(
                                 2f,
-                                MAX_PDF_IMAGE_DIM.toFloat() / max(page.width, page.height).coerceAtLeast(1).toFloat()
+                                targetMaxDim.toFloat() / max(page.width, page.height).coerceAtLeast(1).toFloat()
                             )
                             val targetW = (page.width * scale).toInt().coerceAtLeast(1)
                             val targetH = (page.height * scale).toInt().coerceAtLeast(1)
@@ -173,12 +209,18 @@ object AttachmentHelper {
                                 Canvas(bmp).drawColor(Color.WHITE)
                                 page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                                 val out = ByteArrayOutputStream()
-                                bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
-                                encoded += Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                                bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
+                                val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                                if (accumulatedBase64Chars + b64.length > MAX_PDF_RENDER_TOTAL_BASE64_CHARS && encoded.isNotEmpty()) {
+                                    return@use
+                                }
+                                encoded += b64
+                                accumulatedBase64Chars += b64.length
                             } finally {
                                 bmp.recycle()
                             }
                         }
+                        if (accumulatedBase64Chars >= MAX_PDF_RENDER_TOTAL_BASE64_CHARS) break
                     }
                     encoded
                 }
