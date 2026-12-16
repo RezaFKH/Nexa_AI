@@ -73,7 +73,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,16 +98,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
+import com.example.data.model.ChatAttachment
 import com.example.data.model.LlmSkill
 import com.example.data.model.MessageRole
 import com.example.ui.components.ChatComposer
 import com.example.ui.components.ChatDrawerContent
+import com.example.ui.components.DocumentViewerDialog
 import com.example.ui.components.MessageBubble
 import com.example.ui.components.ModelSwitcherSheet
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.viewmodel.ChatToast
 import com.example.ui.viewmodel.ChatUiState
 import com.example.ui.viewmodel.ChatViewModel
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 @Composable
@@ -120,6 +125,7 @@ fun ChatScreen(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val snackbarHostState = remember { SnackbarHostState() }
     var showModelSheet by remember { mutableStateOf(false) }
+    var inspectedAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
 
     val listFocusManager = LocalFocusManager.current
     val softwareKeyboard = LocalSoftwareKeyboardController.current
@@ -264,6 +270,10 @@ fun ChatScreen(
                     )
                 },
                 onRemoveAttachment = viewModel::removeAttachment,
+                onInspectAttachment = { attachment ->
+                    dismissKeyboard()
+                    inspectedAttachment = attachment
+                },
                 onToggleThinkMode = viewModel::toggleThinkMode,
                 onToggleSearchGrounding = viewModel::toggleSearchGrounding,
                 onToggleResearchMode = viewModel::toggleResearchMode,
@@ -321,6 +331,13 @@ fun ChatScreen(
             onDismiss = { showModelSheet = false }
         )
     }
+
+    inspectedAttachment?.let { attachment ->
+        DocumentViewerDialog(
+            attachment = attachment,
+            onDismiss = { inspectedAttachment = null }
+        )
+    }
 }
 
 @Composable
@@ -338,6 +355,7 @@ private fun ChatWorkspace(
     onOpenSkills: () -> Unit,
     onPickFile: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
+    onInspectAttachment: (ChatAttachment) -> Unit,
     onToggleThinkMode: () -> Unit,
     onToggleSearchGrounding: () -> Unit,
     onToggleResearchMode: () -> Unit,
@@ -348,22 +366,54 @@ private fun ChatWorkspace(
     onOpenProviders: () -> Unit
 ) {
     val listState = rememberLazyListState()
-    val seenMessageIds = remember { mutableSetOf<String>() }
+    val seenMessageIds = remember(state.activeConversationId) {
+        if (state.isGenerating && state.messages.size <= 2) {
+            mutableSetOf()
+        } else {
+            state.messages.mapTo(mutableSetOf()) { it.id }
+        }
+    }
+
+    val currentMessages by rememberUpdatedState(state.messages)
+    var autoFollowBottom by remember(state.activeConversationId) { mutableStateOf(true) }
+
+    // Track whether the user has scrolled up away from the bottom edge
+    LaunchedEffect(state.activeConversationId) {
+        snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }
+            .distinctUntilChanged()
+            .collect { (scrolling, canScrollForward) ->
+                if (!canScrollForward) {
+                    autoFollowBottom = true
+                } else if (scrolling) {
+                    autoFollowBottom = false
+                }
+            }
+    }
 
     LaunchedEffect(state.activeConversationId, state.messages.size) {
         if (state.messages.isNotEmpty() && !listState.isScrollInProgress) {
+            autoFollowBottom = true
             listState.animateScrollToItem(state.messages.lastIndex)
         }
     }
 
-    LaunchedEffect(
-        state.isGenerating,
-        state.messages.lastOrNull()?.content?.length,
-        state.messages.lastOrNull()?.thinkingContent?.length
-    ) {
-        if (state.isGenerating && state.messages.isNotEmpty() && !listState.isScrollInProgress) {
-            listState.scrollToItem(state.messages.lastIndex, 100_000)
+    LaunchedEffect(state.activeConversationId, state.isGenerating) {
+        if (!state.isGenerating) return@LaunchedEffect
+        snapshotFlow {
+            val last = currentMessages.lastOrNull()
+            Triple(
+                currentMessages.size,
+                last?.content?.length ?: 0,
+                last?.thinkingContent?.length ?: 0
+            )
         }
+            .distinctUntilChanged()
+            .collect {
+                val lastIdx = currentMessages.lastIndex
+                if (lastIdx >= 0 && autoFollowBottom && !listState.isScrollInProgress) {
+                    listState.scrollToItem(lastIdx, 100_000)
+                }
+            }
     }
 
     Scaffold(
@@ -412,6 +462,7 @@ private fun ChatWorkspace(
                     onOpenSkills = onOpenSkills,
                     onPickFile = onPickFile,
                     onRemoveAttachment = onRemoveAttachment,
+                    onInspectAttachment = onInspectAttachment,
                     onToggleThinkMode = onToggleThinkMode,
                     onToggleSearchGrounding = onToggleSearchGrounding,
                     onToggleResearchMode = onToggleResearchMode,
@@ -473,19 +524,29 @@ private fun ChatWorkspace(
                             key = { _, msg -> msg.id }
                         ) { _, msg ->
                             val shouldAnimate = remember(msg.id) { seenMessageIds.add(msg.id) }
+                            val itemModifier = if (msg.isStreaming) {
+                                Modifier.animateItem(
+                                    fadeInSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                                    placementSpec = null,
+                                    fadeOutSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                                )
+                            } else {
+                                Modifier.animateItem(
+                                    fadeInSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                                    placementSpec = spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    ),
+                                    fadeOutSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+                                )
+                            }
                             MessageBubble(
                                 message = msg,
                                 isLastAssistant = msg.id == lastAssistantId,
                                 onRegenerate = onRegenerate,
+                                onInspectAttachment = onInspectAttachment,
                                 shouldAnimateEnter = shouldAnimate,
-                                modifier = Modifier.animateItem(
-                                    fadeInSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-                                    placementSpec = spring(
-                                        dampingRatio = Spring.DampingRatioLowBouncy,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    ),
-                                    fadeOutSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
-                                )
+                                modifier = itemModifier
                             )
                         }
                     }

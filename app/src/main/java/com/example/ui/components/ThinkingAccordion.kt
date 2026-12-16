@@ -45,13 +45,13 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ui.theme.VazirmatnFontFamily
 import com.example.util.BidiTextHelper
-import com.example.util.LatexMathFormatter
 
 @Composable
 fun ThinkingAccordion(
@@ -95,6 +95,7 @@ fun ThinkingAccordion(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .minimumInteractiveComponentSize()
                 .clickable { expanded = !expanded }
                 .testTag("thinking_accordion_toggle")
                 .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -119,7 +120,9 @@ fun ThinkingAccordion(
                     } else {
                         stringResource(R.string.thought_process_title)
                     },
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.SemiBold
+                    ),
                     color = tertiary
                 )
             }
@@ -146,27 +149,16 @@ fun ThinkingAccordion(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                        .padding(start = 14.dp, end = 14.dp, bottom = 12.dp)
                 ) {
-                    lines.forEach { line ->
-                        if (line.isBlank()) return@forEach
-                        val isRtl = BidiTextHelper.isRtlLine(line, dominantRtl)
-                        val displayLine = LatexMathFormatter.formatInlineTextWithMath(line, isRtl)
-                        CompositionLocalProvider(
-                            LocalLayoutDirection provides BidiTextHelper.layoutDirectionFor(isRtl)
-                        ) {
-                            Text(
-                                text = displayLine,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
-                                    textAlign = TextAlign.Start
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
+                    MarkdownLinesColumn(
+                        lines = lines,
+                        dominantRtl = dominantRtl,
+                        textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        baseBodyStyle = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = if (dominantRtl) VazirmatnFontFamily else MaterialTheme.typography.bodySmall.fontFamily
+                        )
+                    )
                 }
             }
         }

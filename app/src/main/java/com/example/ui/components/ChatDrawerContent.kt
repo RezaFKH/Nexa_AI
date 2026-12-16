@@ -52,6 +52,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -258,7 +259,7 @@ fun ChatDrawerContent(
                 if (searchQuery.isNotEmpty()) {
                     Box(
                         modifier = Modifier
-                            .size(24.dp)
+                            .minimumInteractiveComponentSize()
                             .clip(CircleShape)
                             .clickable { onSearchChange("") }
                             .testTag("drawer_clear_search_button"),
@@ -317,12 +318,8 @@ fun ChatDrawerContent(
                         }
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
+                                .minimumInteractiveComponentSize()
                                 .clip(CircleShape)
-                                .background(
-                                    if (selectionMode) MaterialTheme.colorScheme.primaryContainer
-                                    else MaterialTheme.colorScheme.surfaceContainer
-                                )
                                 .clickable {
                                     selectionMode = !selectionMode
                                     if (!selectionMode) selectedForBackup = emptySet()
@@ -330,13 +327,24 @@ fun ChatDrawerContent(
                                 .testTag("drawer_select_for_backup_button"),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = if (selectionMode) Icons.Rounded.Close else Icons.Rounded.Checklist,
-                                contentDescription = stringResource(R.string.select_chats_to_backup),
-                                tint = if (selectionMode) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (selectionMode) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceContainer
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (selectionMode) Icons.Rounded.Close else Icons.Rounded.Checklist,
+                                    contentDescription = stringResource(R.string.select_chats_to_backup),
+                                    tint = if (selectionMode) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -628,6 +636,9 @@ private fun ConversationHistoryRow(
             )
         }
         val appIsRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        val titleHasPersian = remember(conversation.title) {
+            BidiTextHelper.hasPersianScript(conversation.title)
+        }
         val titleIsRtl = remember(conversation.title, appIsRtl) {
             BidiTextHelper.isRtlLine(conversation.title, fallbackRtl = appIsRtl)
         }
@@ -666,6 +677,11 @@ private fun ConversationHistoryRow(
                     Text(
                         text = displayTitle,
                         style = MaterialTheme.typography.titleSmall.copy(
+                            fontFamily = if (titleHasPersian || titleIsRtl) {
+                                VazirmatnFontFamily
+                            } else {
+                                MaterialTheme.typography.titleSmall.fontFamily
+                            },
                             textDirection = if (titleIsRtl) TextDirection.Rtl else TextDirection.Ltr,
                             textAlign = TextAlign.Start
                         ),
@@ -679,6 +695,9 @@ private fun ConversationHistoryRow(
             }
             val secondaryPreview = matchedSnippet ?: conversation.previewText
             if (secondaryPreview.isNotBlank()) {
+                val previewHasPersian = remember(secondaryPreview) {
+                    BidiTextHelper.hasPersianScript(secondaryPreview)
+                }
                 val previewIsRtl = remember(secondaryPreview, appIsRtl) {
                     BidiTextHelper.isRtlLine(secondaryPreview, fallbackRtl = appIsRtl)
                 }
@@ -691,6 +710,11 @@ private fun ConversationHistoryRow(
                     Text(
                         text = displayPreview,
                         style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = if (previewHasPersian || previewIsRtl) {
+                                VazirmatnFontFamily
+                            } else {
+                                MaterialTheme.typography.bodySmall.fontFamily
+                            },
                             textDirection = if (previewIsRtl) TextDirection.Rtl else TextDirection.Ltr,
                             textAlign = TextAlign.Start
                         ),
@@ -736,8 +760,7 @@ private fun ConversationHistoryRow(
         if (!selectionMode) {
             Box {
                 IconButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier.size(36.dp)
+                    onClick = { menuExpanded = true }
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,

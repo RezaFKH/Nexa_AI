@@ -23,6 +23,8 @@ import com.example.util.AttachmentHelper
 import com.example.util.ContextWindowEstimator
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -33,8 +35,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -72,14 +76,18 @@ data class ChatUiState(
     val contextUsageFraction: Float = 0f
 )
 
+private data class StreamingState(
+    val message: ChatMessage? = null,
+    val isGenerating: Boolean = false
+)
+
 class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
 
     private val _activeConversationId = MutableStateFlow<String?>(null)
     private val _composerText = MutableStateFlow("")
     private val _pendingAttachments = MutableStateFlow<List<ChatAttachment>>(emptyList())
     private val _searchQuery = MutableStateFlow("")
-    private val _streamingMessage = MutableStateFlow<ChatMessage?>(null)
-    private val _isGenerating = MutableStateFlow(false)
+    private val _streamingState = MutableStateFlow(StreamingState())
     private val _activeSkill = MutableStateFlow<LlmSkill?>(null)
 
     private val _toastEvents = MutableSharedFlow<ChatToast>()
@@ -94,8 +102,11 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private val persistedMessages = _activeConversationId.flatMapLatest { id ->
-        if (id == null) flowOf(emptyList()) else repository.observeMessages(id)
+    private val persistedMessagesWithTokens = _activeConversationId.flatMapLatest { id ->
+        if (id == null) flowOf(emptyList<ChatMessage>() to 0)
+        else repository.observeMessages(id).map { list ->
+            list to ContextWindowEstimator.calculateMessagesTokens(list)
+        }
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -113,13 +124,12 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
         repository.observeConversations(),
         searchedConversations,
         matchedMessageSnippets,
-        persistedMessages,
+        persistedMessagesWithTokens,
         _activeConversationId,
-        _streamingMessage,
+        _streamingState,
         _composerText,
         _pendingAttachments,
         _searchQuery,
-        _isGenerating,
         repository.preferencesStore.activeProviderId,
         repository.preferencesStore.activeModelId,
         repository.preferencesStore.thinkMode,
@@ -139,24 +149,27 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
         @Suppress("UNCHECKED_CAST")
         val snippets = values[3] as Map<String, String>
         @Suppress("UNCHECKED_CAST")
-        val dbMessages = values[4] as List<ChatMessage>
+        val dbPair = values[4] as Pair<List<ChatMessage>, Int>
+        val dbMessages = dbPair.first
+        val persistedTokens = dbPair.second
         val activeConvId = values[5] as String?
-        val streamingMsg = values[6] as ChatMessage?
+        val streamingState = values[6] as StreamingState
+        val streamingMsg = streamingState.message
+        val generating = streamingState.isGenerating
         val composer = values[7] as String
         @Suppress("UNCHECKED_CAST")
         val attachments = values[8] as List<ChatAttachment>
         val query = values[9] as String
-        val generating = values[10] as Boolean
-        val prefProviderId = values[11] as String?
-        val prefModelId = values[12] as String?
-        val prefThink = values[13] as Boolean
-        val prefSearchGrounding = values[14] as Boolean
-        val prefResearchMode = values[15] as Boolean
-        val backendEnabled = values[16] as Boolean
-        val backendUrl = values[17] as String
+        val prefProviderId = values[10] as String?
+        val prefModelId = values[11] as String?
+        val prefThink = values[12] as Boolean
+        val prefSearchGrounding = values[13] as Boolean
+        val prefResearchMode = values[14] as Boolean
+        val backendEnabled = values[15] as Boolean
+        val backendUrl = values[16] as String
         @Suppress("UNCHECKED_CAST")
-        val skills = values[18] as List<LlmSkill>
-        val activeSkill = values[19] as LlmSkill?
+        val skills = values[17] as List<LlmSkill>
+        val activeSkill = values[18] as LlmSkill?
 
         val activeConv = conversations.firstOrNull { it.id == activeConvId }
         val targetProviderId = activeConv?.providerId ?: prefProviderId
@@ -167,8 +180,16 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
         val selectedModel = selectedPwm?.models?.firstOrNull { it.modelId == targetModelId }
             ?: selectedPwm?.models?.firstOrNull()
 
-        val combinedMessages = if (streamingMsg != null && streamingMsg.conversationId == activeConvId) {
-            dbMessages.filterNot { it.id == streamingMsg.id } + streamingMsg
+        val activeStreamingForConv = if (streamingMsg != null && streamingMsg.conversationId == activeConvId) {
+            streamingMsg
+        } else {
+            null
+        }
+        val alreadyPersisted = activeStreamingForConv != null &&
+            dbMessages.any { it.id == activeStreamingForConv.id }
+
+        val combinedMessages = if (activeStreamingForConv != null) {
+            dbMessages.filterNot { it.id == activeStreamingForConv.id } + activeStreamingForConv
         } else {
             dbMessages
         }
@@ -198,8 +219,9 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
             skills.firstOrNull { it.id == current.id } ?: current
         }
 
-        val contextUsage = ContextWindowEstimator.calculateUsage(
-            messages = combinedMessages,
+        val contextUsage = ContextWindowEstimator.calculateUsageFromPersisted(
+            persistedTokens = persistedTokens,
+            streamingMessage = if (alreadyPersisted) null else activeStreamingForConv,
             draftText = composer,
             pendingAttachments = attachments,
             activeSkill = resolvedActiveSkill,
@@ -474,7 +496,6 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
         }
 
         streamingJob = viewModelScope.launch {
-            _isGenerating.value = true
             val isNewConv = state.activeConversationId == null
             val convId = state.activeConversationId ?: run {
                 val title = buildConversationTitle(effectiveText, attachments, invokedSkill)
@@ -542,7 +563,6 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
         }
 
         streamingJob = viewModelScope.launch {
-            _isGenerating.value = true
             if (lastAssistant != null) {
                 repository.deleteMessage(lastAssistant.id)
             }
@@ -584,118 +604,143 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
             provider.providerType != ProviderType.GEMINI &&
             latestUserText.isNotBlank()
 
-        _streamingMessage.value = ChatMessage(
+        var isResearching = researchMode
+        var isWebSearching = !researchMode && shouldWebSearch
+        var isThinkingNow = !researchMode && !shouldWebSearch && thinkMode && model.supportsThinking
+        var dirty = false
+        var lastEmitMs = 0L
+
+        fun buildSnapshot(stillStreaming: Boolean = true): ChatMessage = ChatMessage(
             id = assistantId,
             conversationId = conversationId,
             role = MessageRole.ASSISTANT,
-            content = "",
-            thinkingContent = "",
+            content = accContent,
+            thinkingContent = accThinking,
             modelId = model.displayName,
             providerName = provider.name,
-            isStreaming = true,
-            isThinkingStreaming = !researchMode && !shouldWebSearch && thinkMode && model.supportsThinking,
-            isResearchSearching = researchMode,
-            isWebSearching = !researchMode && shouldWebSearch,
+            groundingSources = accSources.values.toList(),
+            isStreaming = stillStreaming,
+            isThinkingStreaming = stillStreaming && isThinkingNow,
+            isResearchSearching = stillStreaming && isResearching,
+            isWebSearching = stillStreaming && isWebSearching,
+            errorMessage = if (stillStreaming) null else errorMsg,
             createdAt = createdAt
         )
 
+        fun publishSnapshot(force: Boolean = false) {
+            val now = System.currentTimeMillis()
+            if (force || (now - lastEmitMs >= 45L)) {
+                _streamingState.value = StreamingState(
+                    message = buildSnapshot(stillStreaming = true),
+                    isGenerating = true
+                )
+                lastEmitMs = now
+                dirty = false
+            } else {
+                dirty = true
+            }
+        }
+
+        publishSnapshot(force = true)
+
         var effectiveSystemPrompt = systemPrompt
         try {
-            if (researchMode && latestUserText.isNotBlank()) {
-                val researchContext = try {
-                    repository.searchAcademicResearch(latestUserText)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                }
-                if (researchContext != null) {
-                    researchContext.groundingSources.forEach { src -> accSources[src.url] = src }
-                    if (researchContext.promptBlock.isNotBlank()) {
-                        effectiveSystemPrompt = listOf(effectiveSystemPrompt.trim(), researchContext.promptBlock)
-                            .filter { it.isNotBlank() }
-                            .joinToString("\n\n")
+            coroutineScope {
+                val frameCoalescer = launch {
+                    while (isActive) {
+                        delay(45L)
+                        if (dirty) {
+                            publishSnapshot(force = true)
+                        }
                     }
                 }
-                _streamingMessage.update {
-                    it?.copy(
-                        groundingSources = accSources.values.toList(),
-                        isResearchSearching = false,
-                        isWebSearching = shouldWebSearch,
-                        isThinkingStreaming = !shouldWebSearch && thinkMode && model.supportsThinking
-                    )
-                }
-            }
+                try {
+                    if (researchMode && latestUserText.isNotBlank()) {
+                        val researchContext = try {
+                            repository.searchAcademicResearch(latestUserText)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (researchContext != null) {
+                            researchContext.groundingSources.forEach { src -> accSources[src.url] = src }
+                            if (researchContext.promptBlock.isNotBlank()) {
+                                effectiveSystemPrompt = listOf(effectiveSystemPrompt.trim(), researchContext.promptBlock)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString("\n\n")
+                            }
+                        }
+                        isResearching = false
+                        isWebSearching = shouldWebSearch
+                        isThinkingNow = !shouldWebSearch && thinkMode && model.supportsThinking
+                        publishSnapshot(force = true)
+                    }
 
-            if (shouldWebSearch) {
-                val webContext = try {
-                    repository.searchWeb(latestUserText)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                }
-                if (webContext != null) {
-                    webContext.groundingSources.forEach { src -> accSources[src.url] = src }
-                    if (webContext.promptBlock.isNotBlank()) {
-                        effectiveSystemPrompt = listOf(effectiveSystemPrompt.trim(), webContext.promptBlock)
-                            .filter { it.isNotBlank() }
-                            .joinToString("\n\n")
+                    if (shouldWebSearch) {
+                        val webContext = try {
+                            repository.searchWeb(latestUserText)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (webContext != null) {
+                            webContext.groundingSources.forEach { src -> accSources[src.url] = src }
+                            if (webContext.promptBlock.isNotBlank()) {
+                                effectiveSystemPrompt = listOf(effectiveSystemPrompt.trim(), webContext.promptBlock)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString("\n\n")
+                            }
+                        }
+                        isWebSearching = false
+                        isThinkingNow = thinkMode && model.supportsThinking
+                        publishSnapshot(force = true)
                     }
-                }
-                _streamingMessage.update {
-                    it?.copy(
-                        groundingSources = accSources.values.toList(),
-                        isWebSearching = false,
-                        isThinkingStreaming = thinkMode && model.supportsThinking
-                    )
-                }
-            }
 
-            repository.streamAssistantResponse(
-                conversationId = conversationId,
-                provider = provider,
-                model = model,
-                history = history,
-                latestUserText = latestUserText,
-                latestAttachments = latestAttachments,
-                thinkMode = thinkMode,
-                searchGrounding = searchGrounding,
-                systemPrompt = effectiveSystemPrompt
-            ).collect { event ->
-                when (event) {
-                    is StreamEvent.ThinkingDelta -> {
-                        accThinking += event.text
-                        _streamingMessage.update {
-                            it?.copy(
-                                thinkingContent = accThinking,
-                                isThinkingStreaming = true,
-                                isResearchSearching = false,
+                    repository.streamAssistantResponse(
+                        conversationId = conversationId,
+                        provider = provider,
+                        model = model,
+                        history = history,
+                        latestUserText = latestUserText,
+                        latestAttachments = latestAttachments,
+                        thinkMode = thinkMode,
+                        searchGrounding = searchGrounding,
+                        systemPrompt = effectiveSystemPrompt
+                    ).collect { event ->
+                        when (event) {
+                            is StreamEvent.ThinkingDelta -> {
+                                val firstThinkDelta = accThinking.isEmpty() || !isThinkingNow
+                                accThinking += event.text
+                                isThinkingNow = true
+                                isResearching = false
                                 isWebSearching = false
-                            )
-                        }
-                    }
-                    is StreamEvent.ContentDelta -> {
-                        accContent += event.text
-                        _streamingMessage.update {
-                            it?.copy(
-                                content = accContent,
-                                isThinkingStreaming = false,
-                                isResearchSearching = false,
+                                publishSnapshot(force = firstThinkDelta)
+                            }
+                            is StreamEvent.ContentDelta -> {
+                                val firstContentDelta = accContent.isEmpty() || isThinkingNow
+                                accContent += event.text
+                                isThinkingNow = false
+                                isResearching = false
                                 isWebSearching = false
-                            )
+                                publishSnapshot(force = firstContentDelta)
+                            }
+                            is StreamEvent.GroundingSources -> {
+                                event.sources.forEach { src -> accSources[src.url] = src }
+                                publishSnapshot(force = true)
+                            }
+                            is StreamEvent.Error -> {
+                                errorMsg = event.message
+                            }
+                            StreamEvent.Completed -> Unit
                         }
                     }
-                    is StreamEvent.GroundingSources -> {
-                        event.sources.forEach { src -> accSources[src.url] = src }
-                        _streamingMessage.update {
-                            it?.copy(groundingSources = accSources.values.toList())
-                        }
+                    if (dirty) {
+                        publishSnapshot(force = true)
                     }
-                    is StreamEvent.Error -> {
-                        errorMsg = event.message
-                    }
-                    StreamEvent.Completed -> Unit
+                } finally {
+                    frameCoalescer.cancel()
                 }
             }
         } catch (e: Exception) {
@@ -704,31 +749,17 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
             }
         } finally {
             withContext(NonCancellable) {
-                val finalMsg = ChatMessage(
-                    id = assistantId,
-                    conversationId = conversationId,
-                    role = MessageRole.ASSISTANT,
-                    content = accContent,
-                    thinkingContent = accThinking,
-                    modelId = model.displayName,
-                    providerName = provider.name,
-                    groundingSources = accSources.values.toList(),
-                    isStreaming = false,
-                    isThinkingStreaming = false,
-                    errorMessage = errorMsg,
-                    createdAt = createdAt
-                )
+                val finalMsg = buildSnapshot(stillStreaming = false)
                 if (accContent.isNotEmpty() || accThinking.isNotEmpty() || accSources.isNotEmpty() || errorMsg != null) {
                     repository.saveMessage(finalMsg)
-                    _streamingMessage.value = finalMsg
+                    _streamingState.value = StreamingState(message = finalMsg, isGenerating = false)
                     withTimeoutOrNull(400) {
                         repository.observeMessages(conversationId).first { list ->
                             list.any { it.id == assistantId }
                         }
                     }
                 }
-                _streamingMessage.value = null
-                _isGenerating.value = false
+                _streamingState.value = StreamingState(message = null, isGenerating = false)
             }
         }
     }
@@ -736,7 +767,7 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
     fun stopGeneration() {
         streamingJob?.cancel()
         streamingJob = null
-        _isGenerating.value = false
+        _streamingState.update { it.copy(isGenerating = false) }
     }
 
     private fun buildConversationTitle(

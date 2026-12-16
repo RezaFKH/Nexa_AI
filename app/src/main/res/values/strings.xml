@@ -161,4 +161,31 @@
         <item quantity="one">%1$d message</item>
         <item quantity="other">%1$d messages</item>
     </plurals>
+    <string name="answering_status_badge">Answering…</string>
+    <string name="inspect_document_hint">Tap to inspect pages</string>
+    <string name="document_viewer_title">Document Inspector</string>
+    <string name="close_viewer_desc">Close document viewer</string>
+    <string name="search_document_hint">Search inside document…</string>
+    <string name="view_mode_pages">Pages</string>
+    <string name="view_mode_chunks">Chunks</string>
+    <string name="view_mode_preview">Preview</string>
+    <string name="page_of_total">Page %1$d of %2$d</string>
+    <string name="previous_page_desc">Previous page</string>
+    <string name="next_page_desc">Next page</string>
+    <string name="jump_to_page_label">Jump to page</string>
+    <string name="copy_page_action">Copy page</string>
+    <string name="copy_chunk_action">Copy chunk</string>
+    <string name="copied_to_clipboard">Copied to clipboard</string>
+    <string name="chunk_header_label">Chunk %1$d/%2$d</string>
+    <string name="chunk_meta_label">%1$s tokens • %2$d chars</string>
+    <string name="page_chunk_summary">%1$d chunks • ~%2$s tokens</string>
+    <string name="search_matches_label">Found on %1$d pages:</string>
+    <string name="no_search_matches">No matches found in this document.</string>
+    <string name="empty_page_placeholder">This page has no extracted text.</string>
+    <string name="pdf_pages_badge">%1$d pages</string>
+    <string name="chunks_badge">%1$d chunks</string>
+    <plurals name="page_count_short">
+        <item quantity="one">%1$d page</item>
+        <item quantity="other">%1$d pages</item>
+    </plurals>
 </resources>

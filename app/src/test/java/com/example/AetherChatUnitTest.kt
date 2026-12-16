@@ -16,15 +16,19 @@ import com.example.data.remote.AcademicSource
 import com.example.data.remote.DiscoveredModel
 import com.example.data.remote.LlmGateway
 import com.example.data.remote.WebSearchClient
+import com.example.ui.components.CalloutType
 import com.example.ui.components.MarkdownBlock
 import com.example.ui.components.TableAlignment
+import com.example.ui.components.parseInlineMarkdown
 import com.example.ui.components.parseMarkdownBlocks
+import com.example.ui.components.splitTableRowCells
 import com.example.ui.theme.AppLanguage
 import com.example.ui.theme.ThemeMode
 import com.example.ui.viewmodel.SettingsUiState
 import com.example.util.AttachmentHelper
 import com.example.util.BidiTextHelper
 import com.example.util.ContextWindowEstimator
+import com.example.util.DocumentPageParser
 import com.example.util.LatexMathFormatter
 import com.example.util.LocaleHelper
 import com.example.util.MathDisplayNode
@@ -443,5 +447,175 @@ class AetherChatUnitTest {
         val capped = ContextWindowEstimator.takeUpToTokens(mixedSample, 120)
         assertTrue(ContextWindowEstimator.estimateTokens(capped) <= 120)
         assertTrue(capped.isNotEmpty())
+    }
+
+    @Test
+    fun `document page parser paginates 46-page pdf, preserves empty pages, chunks text, and searches`() {
+        val longFirstPage = List(5) { idx ->
+            "Paragraph $idx explains model context window scaling and architectural choices in detail. ".repeat(10)
+        }.joinToString("\n\n")
+
+        val pages = (1..46).map { pageNum ->
+            when (pageNum) {
+                1 -> longFirstPage
+                5 -> "" // scanned or blank page 5 omitted in formatted text
+                46 -> "Conclusion: NexaAI reads every single page including page 46."
+                else -> "Standard technical body for page $pageNum."
+            }
+        }
+        val formatted = AttachmentHelper.formatPdfPagesText(pages, totalPages = 46)!!
+        val pdfAttachment = ChatAttachment(
+            id = "pdf-inspect-46",
+            fileName = "architecture_46.pdf",
+            mimeType = "application/pdf",
+            sizeBytes = 5_700_000L,
+            extractedText = formatted
+        )
+
+        assertEquals(46, DocumentPageParser.extractPageCountHint(pdfAttachment))
+
+        val parsed = DocumentPageParser.parse(pdfAttachment, chunkSizeChars = 1200)
+        assertTrue(parsed.isPdf)
+        assertEquals(46, parsed.totalPages)
+        assertTrue(parsed.pages[0].chunks.size >= 2)
+        assertEquals("", parsed.pages[4].text) // page 5 preserved as empty
+        assertTrue(parsed.pages[4].chunks.isEmpty())
+        assertTrue(parsed.pages[45].text.contains("page 46"))
+        assertEquals(parsed.allChunks.size, parsed.totalChunks)
+        assertTrue(parsed.totalEstimatedTokens > 0)
+
+        val hits = DocumentPageParser.searchPages(parsed, "NexaAI")
+        assertEquals(1, hits.size)
+        assertEquals(46, hits[0].pageNumber)
+        assertEquals(1, hits[0].matchCount)
+    }
+
+    @Test
+    fun `document page parser handles scanned images, plain text, and persisted token cache parity`() {
+        val scannedPdf = ChatAttachment(
+            id = "scan-1",
+            fileName = "scanned_notes.pdf",
+            mimeType = "application/pdf",
+            pageImagesBase64 = listOf("aW1nMQ==", "aW1nMg==", "aW1nMw==")
+        )
+        assertEquals(3, DocumentPageParser.extractPageCountHint(scannedPdf))
+        val parsedScanned = DocumentPageParser.parse(scannedPdf)
+        assertEquals(3, parsedScanned.totalPages)
+        assertTrue(parsedScanned.hasEmbeddedImages)
+        assertEquals("aW1nMg==", parsedScanned.pages[1].imageBase64)
+
+        val plainTextDoc = ChatAttachment(
+            id = "txt-1",
+            fileName = "notes.txt",
+            mimeType = "text/plain",
+            extractedText = "Section note line.\n".repeat(320)
+        )
+        assertEquals(null, DocumentPageParser.extractPageCountHint(plainTextDoc))
+        val parsedTxt = DocumentPageParser.parse(plainTextDoc, chunkSizeChars = 1000, virtualPageChars = 2000)
+        assertFalse(parsedTxt.isPdf)
+        assertTrue(parsedTxt.totalPages >= 2)
+        assertTrue(parsedTxt.totalChunks >= parsedTxt.totalPages)
+
+        val persisted = listOf(
+            ChatMessage(
+                id = "m1",
+                conversationId = "c1",
+                role = MessageRole.USER,
+                content = "Check this document.",
+                attachments = listOf(plainTextDoc)
+            )
+        )
+        val streaming = ChatMessage(
+            id = "m2",
+            conversationId = "c1",
+            role = MessageRole.ASSISTANT,
+            content = "Partial streamed answer",
+            thinkingContent = "Internal thoughts",
+            isStreaming = true
+        )
+        val fullUsage = ContextWindowEstimator.calculateUsage(
+            messages = persisted + streaming,
+            draftText = "follow-up",
+            pendingAttachments = emptyList(),
+            activeSkill = null,
+            modelContextWindow = 128_000
+        )
+        val cachedTokens = ContextWindowEstimator.calculateMessagesTokens(persisted)
+        val cachedUsage = ContextWindowEstimator.calculateUsageFromPersisted(
+            persistedTokens = cachedTokens,
+            streamingMessage = streaming,
+            draftText = "follow-up",
+            pendingAttachments = emptyList(),
+            activeSkill = null,
+            modelContextWindow = 128_000
+        )
+        assertEquals(fullUsage, cachedUsage)
+    }
+
+    @Test
+    fun `markdown parser handles blockquotes, callouts, tilde code fences, links, emphasis, and piped code in tables`() {
+        val md = """
+            > [!WARNING]
+            > Pay attention to `config_v2` and **bold** rules.
+            > Second line with [Docs](https://kotlinlang.org/docs)
+
+            ~~~python
+            print("hello")
+            ~~~
+
+            | Expr | Notes |
+            | :--- | :--- |
+            | `a | b` | Line1<br/>Line2 |
+        """.trimIndent()
+
+        val blocks = parseMarkdownBlocks(md)
+        val quote = blocks.filterIsInstance<MarkdownBlock.QuoteBlock>().single()
+        assertEquals(CalloutType.WARNING, quote.calloutType)
+        assertEquals(2, quote.lines.size)
+
+        val code = blocks.filterIsInstance<MarkdownBlock.CodeBlock>().single()
+        assertEquals("python", code.language)
+        assertEquals("print(\"hello\")", code.code)
+
+        val table = blocks.filterIsInstance<MarkdownBlock.TableBlock>().single()
+        assertEquals(listOf("`a | b`", "Line1<br/>Line2"), table.rows[0])
+        assertEquals(listOf("`a | b`", "Line2"), splitTableRowCells("| `a | b` | Line2 |"))
+
+        // Inline formatting: links, strikethrough, bold+italic, snake_case safety, HTML entities
+        val inline = parseInlineMarkdown(
+            text = "See ***very important*** __bold__ _italic_ ~~old~~ snake_case_id &amp; [Nexa](https://example.com) \\*raw\\*",
+            isRtlLine = false
+        )
+        assertTrue(inline.text.contains("very important"))
+        assertTrue(inline.text.contains("bold"))
+        assertTrue(inline.text.contains("italic"))
+        assertTrue(inline.text.contains("old"))
+        assertTrue(inline.text.contains("snake_case_id"))
+        assertTrue(inline.text.contains("&"))
+        assertTrue(inline.text.contains("Nexa"))
+        assertTrue(inline.text.contains("*raw*"))
+        assertFalse(inline.text.contains("~~"))
+        assertFalse(inline.text.contains("https://example.com"))
+    }
+
+    @Test
+    fun `bidi helper isolates compound numbers and cleans html breaks while preserving latex extras`() {
+        val persianWithNumbers = "در تاریخ 2026/12/16 نسخه 2.4.1 با پیشرفت 95% و <br> متن‌جدید"
+        val cleaned = BidiTextHelper.normalizeHtmlArtifacts(persianWithNumbers)
+        assertTrue(cleaned.contains("\n"))
+        val isolated = BidiTextHelper.isolateLtrRuns(cleaned, isRtlContext = true)
+        assertTrue(isolated.contains("\u20662026/12/16\u2069"))
+        assertTrue(isolated.contains("\u20662.4.1\u2069"))
+        assertTrue(isolated.contains("\u206695%\u2069"))
+
+        // Extended LaTeX commands & chemistry
+        val boxed = LatexMathFormatter.formatPlainReadableMath("""\boxed{x \colon x \mid y}""")
+        assertTrue(boxed.contains("[ x : x ∣ y ]"))
+        val chem = LatexMathFormatter.formatPlainReadableMath("""\ce{H2O -> H+ + OH-}""")
+        assertTrue(chem.contains("H2O → H+ + OH-"))
+        val arrayNodes = LatexMathFormatter.parseDisplayNodes("""\begin{array}{cc} 1 & 2 \\ 3 & 4 \end{array}""")
+        assertEquals(1, arrayNodes.size)
+        val arr = arrayNodes[0] as MathDisplayNode.Matrix
+        assertEquals(listOf(listOf("1", "2"), listOf("3", "4")), arr.rows)
     }
 }

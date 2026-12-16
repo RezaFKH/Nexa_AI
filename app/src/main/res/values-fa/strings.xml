@@ -161,4 +161,31 @@
         <item quantity="one">%1$d پیام</item>
         <item quantity="other">%1$d پیام</item>
     </plurals>
+    <string name="answering_status_badge">در حال پاسخ‌گویی…</string>
+    <string name="inspect_document_hint">برای مشاهده صفحات ضربه بزنید</string>
+    <string name="document_viewer_title">بازبینی سند و صفحه‌بندی</string>
+    <string name="close_viewer_desc">بستن نمایشگر سند</string>
+    <string name="search_document_hint">جستجو در متن سند…</string>
+    <string name="view_mode_pages">صفحات</string>
+    <string name="view_mode_chunks">قطعات (Chunks)</string>
+    <string name="view_mode_preview">پیش‌نمایش</string>
+    <string name="page_of_total">صفحه %1$d از %2$d</string>
+    <string name="previous_page_desc">صفحه قبل</string>
+    <string name="next_page_desc">صفحه بعد</string>
+    <string name="jump_to_page_label">پرش به صفحه</string>
+    <string name="copy_page_action">کپی صفحه</string>
+    <string name="copy_chunk_action">کپی قطعه</string>
+    <string name="copied_to_clipboard">در کلیپ‌بورد کپی شد</string>
+    <string name="chunk_header_label">قطعه %1$d از %2$d</string>
+    <string name="chunk_meta_label">%1$s توکن • %2$d کاراکتر</string>
+    <string name="page_chunk_summary">%1$d قطعه • حدود %2$s توکن</string>
+    <string name="search_matches_label">یافت‌شده در %1$d صفحه:</string>
+    <string name="no_search_matches">عبارتی در این سند یافت نشد.</string>
+    <string name="empty_page_placeholder">متنی از این صفحه استخراج نشده است.</string>
+    <string name="pdf_pages_badge">%1$d صفحه</string>
+    <string name="chunks_badge">%1$d قطعه</string>
+    <plurals name="page_count_short">
+        <item quantity="one">%1$d صفحه</item>
+        <item quantity="other">%1$d صفحه</item>
+    </plurals>
 </resources>

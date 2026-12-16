@@ -77,6 +77,17 @@ object ContextWindowEstimator {
         }
     }
 
+    fun calculateMessagesTokens(messages: List<ChatMessage>): Int {
+        var used = 0
+        for (msg in messages) {
+            if (msg.errorMessage != null) continue
+            used += MESSAGE_OVERHEAD_TOKENS
+            used += estimateTokens(msg.content)
+            used += estimateAttachmentsTokens(msg.attachments)
+        }
+        return used
+    }
+
     fun calculateUsage(
         messages: List<ChatMessage>,
         draftText: String,
@@ -84,14 +95,31 @@ object ContextWindowEstimator {
         activeSkill: LlmSkill?,
         modelContextWindow: Int?
     ): ContextUsage {
-        val maxTokens = (modelContextWindow ?: DEFAULT_CONTEXT_WINDOW).coerceAtLeast(1)
-        var used = 0
+        return calculateUsageFromPersisted(
+            persistedTokens = calculateMessagesTokens(messages),
+            streamingMessage = null,
+            draftText = draftText,
+            pendingAttachments = pendingAttachments,
+            activeSkill = activeSkill,
+            modelContextWindow = modelContextWindow
+        )
+    }
 
-        for (msg in messages) {
-            if (msg.errorMessage != null) continue
+    fun calculateUsageFromPersisted(
+        persistedTokens: Int,
+        streamingMessage: ChatMessage?,
+        draftText: String,
+        pendingAttachments: List<ChatAttachment>,
+        activeSkill: LlmSkill?,
+        modelContextWindow: Int?
+    ): ContextUsage {
+        val maxTokens = (modelContextWindow ?: DEFAULT_CONTEXT_WINDOW).coerceAtLeast(1)
+        var used = persistedTokens
+
+        if (streamingMessage != null && streamingMessage.errorMessage == null) {
             used += MESSAGE_OVERHEAD_TOKENS
-            used += estimateTokens(msg.content)
-            used += estimateAttachmentsTokens(msg.attachments)
+            used += estimateTokens(streamingMessage.content)
+            used += estimateAttachmentsTokens(streamingMessage.attachments)
         }
 
         if (draftText.isNotBlank()) {

@@ -103,9 +103,12 @@ import com.example.data.model.ChatAttachment
 import com.example.data.model.LlmSkill
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.VazirmatnFontFamily
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.ui.res.pluralStringResource
 import com.example.util.AttachmentHelper
 import com.example.util.BidiTextHelper
 import com.example.util.ContextWindowEstimator
+import com.example.util.DocumentPageParser
 import java.util.Locale
 
 @Composable
@@ -131,6 +134,7 @@ fun ChatComposer(
     onOpenSkills: () -> Unit,
     onPickFile: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
+    onInspectAttachment: (ChatAttachment) -> Unit = {},
     onToggleThinkMode: () -> Unit,
     onToggleSearchGrounding: () -> Unit,
     onToggleResearchMode: () -> Unit = {},
@@ -184,6 +188,7 @@ fun ChatComposer(
                 pendingAttachments.forEach { att ->
                     PendingAttachmentCard(
                         attachment = att,
+                        onInspect = { onInspectAttachment(att) },
                         onRemove = { onRemoveAttachment(att.id) }
                     )
                 }
@@ -825,13 +830,44 @@ private fun SlashSkillPopup(
 @Composable
 private fun PendingAttachmentCard(
     attachment: ChatAttachment,
+    onInspect: () -> Unit,
     onRemove: () -> Unit
 ) {
+    val pageCountHint = remember(
+        attachment.id,
+        attachment.extractedText,
+        attachment.pageImagesBase64.size
+    ) {
+        DocumentPageParser.extractPageCountHint(attachment)
+    }
+    val canInspect = remember(
+        attachment.id,
+        attachment.isImage,
+        attachment.extractedText,
+        attachment.pageImagesBase64.size,
+        attachment.mimeType,
+        attachment.fileName
+    ) {
+        !attachment.isImage && (
+            !attachment.extractedText.isNullOrBlank() ||
+                attachment.pageImagesBase64.isNotEmpty() ||
+                DocumentPageParser.isPdfAttachment(attachment)
+            )
+    }
+
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(14.dp))
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+            .then(
+                if (canInspect) {
+                    Modifier.clickable(role = Role.Button, onClick = onInspect)
+                } else {
+                    Modifier
+                }
+            )
+            .testTag("pending_attachment_card_${attachment.id}")
     ) {
         if (attachment.isImage && attachment.uriString.isNotBlank()) {
             AsyncImage(
@@ -841,13 +877,20 @@ private fun PendingAttachmentCard(
                 modifier = Modifier.size(72.dp)
             )
         } else {
+            val sizeLabel = AttachmentHelper.formatSize(attachment.sizeBytes)
+                .ifBlank { stringResource(R.string.file_fallback_label) }
+            val pageLabel = pageCountHint?.let { count ->
+                pluralStringResource(R.plurals.page_count_short, count, count)
+            }
+            val metaText = listOfNotNull(sizeLabel, pageLabel).joinToString(" • ")
+
             Row(
-                modifier = Modifier.padding(start = 10.dp, end = 28.dp, top = 10.dp, bottom = 10.dp),
+                modifier = Modifier.padding(start = 10.dp, end = 34.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Description,
+                    imageVector = if (canInspect) Icons.Rounded.MenuBook else Icons.Rounded.Description,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(20.dp)
@@ -861,8 +904,7 @@ private fun PendingAttachmentCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = AttachmentHelper.formatSize(attachment.sizeBytes)
-                            .ifBlank { stringResource(R.string.file_fallback_label) },
+                        text = metaText,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -872,19 +914,26 @@ private fun PendingAttachmentCard(
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(4.dp)
-                .size(20.dp)
+                .minimumInteractiveComponentSize()
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
-                .clickable(onClick = onRemove),
+                .clickable(role = Role.Button, onClick = onRemove)
+                .padding(4.dp),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = stringResource(R.string.remove_attachment_desc),
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(13.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.remove_attachment_desc),
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
         }
     }
 }

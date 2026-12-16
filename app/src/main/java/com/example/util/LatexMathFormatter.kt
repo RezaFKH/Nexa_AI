@@ -130,8 +130,13 @@ object LatexMathFormatter {
         "ldots" to "…",
         "dots" to "…",
         "cdots" to "⋯",
+        "dotsm" to "⋯",
+        "dotsb" to "⋯",
+        "dotsi" to "⋯",
+        "dotso" to "…",
         "vdots" to "⋮",
         "ddots" to "⋱",
+        "colon" to ":",
 
         // Relations
         "leq" to "≤",
@@ -176,9 +181,15 @@ object LatexMathFormatter {
         "ni" to "∋",
         "subset" to "⊂",
         "subseteq" to "⊆",
+        "subsetneq" to "⊊",
         "nsubseteq" to "⊈",
         "supset" to "⊃",
         "supseteq" to "⊇",
+        "supsetneq" to "⊋",
+        "sqsubseteq" to "⊑",
+        "sqsupseteq" to "⊒",
+        "mid" to "∣",
+        "nmid" to "∤",
         "cup" to "∪",
         "bigcup" to "⋃",
         "cap" to "∩",
@@ -483,7 +494,13 @@ object LatexMathFormatter {
     }
 
     private fun unwrapEnvironment(latex: String): String {
-        val envNames = listOf("equation", "equation*", "align", "align*", "aligned", "gather", "gather*")
+        val envNames = listOf(
+            "equation", "equation*",
+            "align", "align*", "aligned",
+            "gather", "gather*", "gathered",
+            "split", "multline", "multline*",
+            "eqnarray", "eqnarray*"
+        )
         for (env in envNames) {
             val startTag = "\\begin{$env}"
             val endTag = "\\end{$env}"
@@ -498,7 +515,7 @@ object LatexMathFormatter {
     }
 
     private fun isMatrixEnvName(env: String): Boolean =
-        env in setOf("pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "matrix", "cases")
+        env in setOf("pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "matrix", "smallmatrix", "cases", "array")
 
     private fun tryParseMatrixEnvironment(latex: String): List<MathDisplayNode>? {
         val trimmed = latex.trim()
@@ -509,7 +526,7 @@ object LatexMathFormatter {
         return listOf(buildMatrixNode(env, match.groupValues[2]))
     }
 
-    private fun buildMatrixNode(env: String, body: String): MathDisplayNode.Matrix {
+    private fun buildMatrixNode(env: String, rawBody: String): MathDisplayNode.Matrix {
         val (left, right) = when (env) {
             "pmatrix" -> "(" to ")"
             "bmatrix" -> "[" to "]"
@@ -519,7 +536,15 @@ object LatexMathFormatter {
             "cases" -> "{" to ""
             else -> "" to ""
         }
-        val rawRows = body.trim().split(Regex("""\\\\""")).map { it.trim() }.filter { it.isNotEmpty() }
+        var body = rawBody.trim()
+        // For \begin{array}{lcc}, strip column alignment spec block
+        if (env == "array") {
+            val colSpec = readBracedOrSingleArg(body, 0)
+            if (colSpec != null) {
+                body = body.substring(colSpec.nextIndex).trim()
+            }
+        }
+        val rawRows = body.split(Regex("""\\\\""")).map { it.trim() }.filter { it.isNotEmpty() }
         val rows = rawRows.map { row ->
             row.split('&').map { cell -> cell.trim() }
         }
@@ -718,6 +743,93 @@ object LatexMathFormatter {
                                 }
                             }
                         }
+                        cmd == "overset" || cmd == "stackrel" -> {
+                            val topArg = readBracedOrSingleArg(src, i)
+                            val baseArg = if (topArg != null) readBracedOrSingleArg(src, topArg.nextIndex) else null
+                            if (topArg != null && baseArg != null) {
+                                i = baseArg.nextIndex
+                                val supSize = baseFontSize * 0.72f
+                                appendFormattedLatex(baseArg.value, baseFontSize, italicizeVariables, currentShift)
+                                withStyle(
+                                    SpanStyle(
+                                        baselineShift = BaselineShift.Superscript,
+                                        fontSize = supSize
+                                    )
+                                ) {
+                                    appendFormattedLatex(topArg.value, supSize, italicizeVariables, BaselineShift.Superscript)
+                                }
+                            }
+                        }
+                        cmd == "underset" -> {
+                            val botArg = readBracedOrSingleArg(src, i)
+                            val baseArg = if (botArg != null) readBracedOrSingleArg(src, botArg.nextIndex) else null
+                            if (botArg != null && baseArg != null) {
+                                i = baseArg.nextIndex
+                                val subSize = baseFontSize * 0.72f
+                                appendFormattedLatex(baseArg.value, baseFontSize, italicizeVariables, currentShift)
+                                withStyle(
+                                    SpanStyle(
+                                        baselineShift = BaselineShift.Subscript,
+                                        fontSize = subSize
+                                    )
+                                ) {
+                                    appendFormattedLatex(botArg.value, subSize, italicizeVariables, BaselineShift.Subscript)
+                                }
+                            }
+                        }
+                        cmd == "xrightarrow" || cmd == "xleftarrow" -> {
+                            val labelArg = readBracedOrSingleArg(src, i)
+                            val arrow = if (cmd == "xrightarrow") "→" else "←"
+                            if (labelArg != null) {
+                                i = labelArg.nextIndex
+                                append(" ")
+                                append(arrow)
+                                if (labelArg.value.isNotBlank()) {
+                                    val supSize = baseFontSize * 0.72f
+                                    withStyle(
+                                        SpanStyle(
+                                            baselineShift = BaselineShift.Superscript,
+                                            fontSize = supSize
+                                        )
+                                    ) {
+                                        appendFormattedLatex(labelArg.value, supSize, italicizeVariables, BaselineShift.Superscript)
+                                    }
+                                }
+                                append(" ")
+                            } else {
+                                append(" $arrow ")
+                            }
+                        }
+                        cmd == "boxed" -> {
+                            val arg = readBracedOrSingleArg(src, i)
+                            if (arg != null) {
+                                i = arg.nextIndex
+                                append("[ ")
+                                appendFormattedLatex(arg.value, baseFontSize, italicizeVariables, currentShift)
+                                append(" ]")
+                            }
+                        }
+                        cmd == "cancel" || cmd == "bcancel" || cmd == "xcancel" -> {
+                            val arg = readBracedOrSingleArg(src, i)
+                            if (arg != null) {
+                                i = arg.nextIndex
+                                appendFormattedLatex(arg.value, baseFontSize, italicizeVariables, currentShift)
+                            }
+                        }
+                        cmd == "ce" -> {
+                            val arg = readBracedOrSingleArg(src, i)
+                            if (arg != null) {
+                                i = arg.nextIndex
+                                appendFormattedChemistry(arg.value, baseFontSize)
+                            }
+                        }
+                        cmd == "phantom" || cmd == "hphantom" -> {
+                            val arg = readBracedOrSingleArg(src, i)
+                            if (arg != null) {
+                                i = arg.nextIndex
+                                append(" ")
+                            }
+                        }
                         cmd in TEXT_WRAPPER_COMMANDS -> {
                             val arg = readBracedOrSingleArg(src, i)
                             if (arg != null) {
@@ -790,6 +902,53 @@ object LatexMathFormatter {
                     }
                     i++
                 }
+            }
+        }
+    }
+
+    private fun AnnotatedString.Builder.appendFormattedChemistry(
+        raw: String,
+        baseFontSize: TextUnit
+    ) {
+        val cleaned = raw
+            .replace("<->", "↔")
+            .replace("<=>", "⇌")
+            .replace("->", "→")
+            .replace("<-", "←")
+        var i = 0
+        while (i < cleaned.length) {
+            val ch = cleaned[i]
+            val prev = if (i > 0) cleaned[i - 1] else ' '
+            if (ch.isDigit() && (prev.isLetter() || prev == ')' || prev == ']')) {
+                val start = i
+                while (i < cleaned.length && cleaned[i].isDigit()) i++
+                withStyle(
+                    SpanStyle(
+                        baselineShift = BaselineShift.Subscript,
+                        fontSize = baseFontSize * 0.72f
+                    )
+                ) {
+                    append(cleaned.substring(start, i))
+                }
+            } else if (ch == '^') {
+                val arg = readBracedOrSingleArg(cleaned, i + 1)
+                if (arg != null) {
+                    i = arg.nextIndex
+                    withStyle(
+                        SpanStyle(
+                            baselineShift = BaselineShift.Superscript,
+                            fontSize = baseFontSize * 0.72f
+                        )
+                    ) {
+                        append(arg.value)
+                    }
+                } else {
+                    append(ch)
+                    i++
+                }
+            } else {
+                append(ch)
+                i++
             }
         }
     }
