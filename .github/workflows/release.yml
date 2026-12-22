@@ -468,14 +468,6 @@ jobs:
 
           rm -f "${KEYSTORE_PATH:-my-upload-key.jks}"
 
-      - name: Upload build artifacts to GitHub Actions
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
-        with:
-          name: NexaAI-v${{ steps.version.outputs.version_name }}-artifacts
-          path: release-artifacts/*
-          retention-days: 30
-
       - name: Publish GitHub Release
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
@@ -486,3 +478,12 @@ jobs:
           prerelease: ${{ steps.version.outputs.prerelease == 'true' }}
           body_path: release-notes.md
           files: release-artifacts/*
+
+      - name: Upload build artifacts to GitHub Actions
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: NexaAI-v${{ steps.version.outputs.version_name }}-artifacts
+          path: release-artifacts/*
+          retention-days: 3
