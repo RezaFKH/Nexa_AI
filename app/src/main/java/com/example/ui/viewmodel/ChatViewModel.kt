@@ -7,24 +7,19 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.background.GenerationCoordinator
+import com.example.background.StreamingState
 import com.example.data.model.AiModel
 import com.example.data.model.AiProvider
 import com.example.data.model.ChatAttachment
 import com.example.data.model.ChatConversation
 import com.example.data.model.ChatMessage
-import com.example.data.model.GroundingSource
 import com.example.data.model.LlmSkill
 import com.example.data.model.MessageRole
-import com.example.data.model.ProviderType
 import com.example.data.model.ProviderWithModels
-import com.example.data.remote.StreamEvent
 import com.example.data.repository.ChatRepository
 import com.example.util.AttachmentHelper
 import com.example.util.ContextWindowEstimator
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -38,10 +33,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 sealed class ChatToast {
@@ -76,24 +68,19 @@ data class ChatUiState(
     val contextUsageFraction: Float = 0f
 )
 
-private data class StreamingState(
-    val message: ChatMessage? = null,
-    val isGenerating: Boolean = false
-)
-
-class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
+class ChatViewModel(
+    private val repository: ChatRepository,
+    private val generationCoordinator: GenerationCoordinator
+) : ViewModel() {
 
     private val _activeConversationId = MutableStateFlow<String?>(null)
     private val _composerText = MutableStateFlow("")
     private val _pendingAttachments = MutableStateFlow<List<ChatAttachment>>(emptyList())
     private val _searchQuery = MutableStateFlow("")
-    private val _streamingState = MutableStateFlow(StreamingState())
     private val _activeSkill = MutableStateFlow<LlmSkill?>(null)
 
     private val _toastEvents = MutableSharedFlow<ChatToast>()
     val toastEvents: SharedFlow<ChatToast> = _toastEvents.asSharedFlow()
-
-    private var streamingJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -126,7 +113,7 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
         matchedMessageSnippets,
         persistedMessagesWithTokens,
         _activeConversationId,
-        _streamingState,
+        generationCoordinator.streamingState,
         _composerText,
         _pendingAttachments,
         _searchQuery,
@@ -312,6 +299,24 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
         _activeConversationId.value = conversationId
         _pendingAttachments.value = emptyList()
         _activeSkill.value = null
+        generationCoordinator.onConversationOpened(conversationId)
+    }
+
+    fun openConversationFromNotification(conversationId: String) {
+        if (conversationId.isBlank()) return
+        _activeConversationId.value = conversationId
+        _pendingAttachments.value = emptyList()
+        _activeSkill.value = null
+        generationCoordinator.onConversationOpened(conversationId)
+    }
+
+    suspend fun shouldPromptForNotifications(): Boolean =
+        !repository.preferencesStore.notificationPrompted.first()
+
+    fun markNotificationPrompted() {
+        viewModelScope.launch {
+            repository.preferencesStore.markNotificationPrompted()
+        }
     }
 
     fun selectProviderAndModel(providerId: String, model: AiModel) {
@@ -495,7 +500,7 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
             _activeSkill.value = null
         }
 
-        streamingJob = viewModelScope.launch {
+        generationCoordinator.launchGeneration {
             val isNewConv = state.activeConversationId == null
             val convId = state.activeConversationId ?: run {
                 val title = buildConversationTitle(effectiveText, attachments, invokedSkill)
@@ -562,7 +567,7 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
             ""
         }
 
-        streamingJob = viewModelScope.launch {
+        generationCoordinator.launchGeneration {
             if (lastAssistant != null) {
                 repository.deleteMessage(lastAssistant.id)
             }
@@ -581,193 +586,157 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
         }
     }
 
-    private suspend fun executeStream(
-        conversationId: String,
-        provider: AiProvider,
-        model: AiModel,
-        history: List<ChatMessage>,
-        latestUserText: String,
-        latestAttachments: List<ChatAttachment>,
-        thinkMode: Boolean,
-        searchGrounding: Boolean,
-        researchMode: Boolean,
-        systemPrompt: String = ""
+    fun continueLastResponse(
+        continuePrompt: String = "Continue seamlessly from exactly where your previous response stopped, without repeating any earlier text.",
+        answerDirectlyHint: String = "Skip extended chain-of-thought reasoning and immediately write a clear, complete, well-structured final answer based on the attached document and conversation."
     ) {
-        val assistantId = UUID.randomUUID().toString()
-        val createdAt = System.currentTimeMillis()
-        var accContent = ""
-        var accThinking = ""
-        val accSources = linkedMapOf<String, GroundingSource>()
-        var errorMsg: String? = null
+        val state = uiState.value
+        if (state.isGenerating) return
+        val convId = state.activeConversationId ?: return
+        val provider = state.selectedProvider ?: return
+        val model = state.selectedModel ?: return
 
-        val shouldWebSearch = searchGrounding &&
-            provider.providerType != ProviderType.GEMINI &&
-            latestUserText.isNotBlank()
+        val msgs = state.messages
+        val lastAssistantIdx = msgs.indexOfLast { it.role == MessageRole.ASSISTANT }
+        if (lastAssistantIdx < 0) return
+        val lastAssistant = msgs[lastAssistantIdx]
 
-        var isResearching = researchMode
-        var isWebSearching = !researchMode && shouldWebSearch
-        var isThinkingNow = !researchMode && !shouldWebSearch && thinkMode && model.supportsThinking
-        var dirty = false
-        var lastEmitMs = 0L
-
-        fun buildSnapshot(stillStreaming: Boolean = true): ChatMessage = ChatMessage(
-            id = assistantId,
-            conversationId = conversationId,
-            role = MessageRole.ASSISTANT,
-            content = accContent,
-            thinkingContent = accThinking,
-            modelId = model.displayName,
-            providerName = provider.name,
-            groundingSources = accSources.values.toList(),
-            isStreaming = stillStreaming,
-            isThinkingStreaming = stillStreaming && isThinkingNow,
-            isResearchSearching = stillStreaming && isResearching,
-            isWebSearching = stillStreaming && isWebSearching,
-            errorMessage = if (stillStreaming) null else errorMsg,
-            createdAt = createdAt
-        )
-
-        fun publishSnapshot(force: Boolean = false) {
-            val now = System.currentTimeMillis()
-            if (force || (now - lastEmitMs >= 45L)) {
-                _streamingState.value = StreamingState(
-                    message = buildSnapshot(stillStreaming = true),
-                    isGenerating = true
-                )
-                lastEmitMs = now
-                dirty = false
-            } else {
-                dirty = true
-            }
+        val historyWithoutLastAssistant = msgs.take(lastAssistantIdx)
+            .filter { !it.isStreaming && it.errorMessage == null }
+        val lastUser = historyWithoutLastAssistant.lastOrNull { it.role == MessageRole.USER } ?: return
+        val skillInstructions = if (lastUser.skillCommand.isNotBlank()) {
+            state.skills.firstOrNull {
+                it.commandName.equals(lastUser.skillCommand, ignoreCase = true)
+            }?.systemInstructions.orEmpty()
+        } else {
+            ""
         }
 
-        publishSnapshot(force = true)
-
-        var effectiveSystemPrompt = systemPrompt
-        try {
-            coroutineScope {
-                val frameCoalescer = launch {
-                    while (isActive) {
-                        delay(45L)
-                        if (dirty) {
-                            publishSnapshot(force = true)
-                        }
-                    }
-                }
-                try {
-                    if (researchMode && latestUserText.isNotBlank()) {
-                        val researchContext = try {
-                            repository.searchAcademicResearch(latestUserText)
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            null
-                        }
-                        if (researchContext != null) {
-                            researchContext.groundingSources.forEach { src -> accSources[src.url] = src }
-                            if (researchContext.promptBlock.isNotBlank()) {
-                                effectiveSystemPrompt = listOf(effectiveSystemPrompt.trim(), researchContext.promptBlock)
-                                    .filter { it.isNotBlank() }
-                                    .joinToString("\n\n")
-                            }
-                        }
-                        isResearching = false
-                        isWebSearching = shouldWebSearch
-                        isThinkingNow = !shouldWebSearch && thinkMode && model.supportsThinking
-                        publishSnapshot(force = true)
-                    }
-
-                    if (shouldWebSearch) {
-                        val webContext = try {
-                            repository.searchWeb(latestUserText)
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            null
-                        }
-                        if (webContext != null) {
-                            webContext.groundingSources.forEach { src -> accSources[src.url] = src }
-                            if (webContext.promptBlock.isNotBlank()) {
-                                effectiveSystemPrompt = listOf(effectiveSystemPrompt.trim(), webContext.promptBlock)
-                                    .filter { it.isNotBlank() }
-                                    .joinToString("\n\n")
-                            }
-                        }
-                        isWebSearching = false
-                        isThinkingNow = thinkMode && model.supportsThinking
-                        publishSnapshot(force = true)
-                    }
-
-                    repository.streamAssistantResponse(
-                        conversationId = conversationId,
-                        provider = provider,
-                        model = model,
-                        history = history,
-                        latestUserText = latestUserText,
-                        latestAttachments = latestAttachments,
-                        thinkMode = thinkMode,
-                        searchGrounding = searchGrounding,
-                        systemPrompt = effectiveSystemPrompt
-                    ).collect { event ->
-                        when (event) {
-                            is StreamEvent.ThinkingDelta -> {
-                                val firstThinkDelta = accThinking.isEmpty() || !isThinkingNow
-                                accThinking += event.text
-                                isThinkingNow = true
-                                isResearching = false
-                                isWebSearching = false
-                                publishSnapshot(force = firstThinkDelta)
-                            }
-                            is StreamEvent.ContentDelta -> {
-                                val firstContentDelta = accContent.isEmpty() || isThinkingNow
-                                accContent += event.text
-                                isThinkingNow = false
-                                isResearching = false
-                                isWebSearching = false
-                                publishSnapshot(force = firstContentDelta)
-                            }
-                            is StreamEvent.GroundingSources -> {
-                                event.sources.forEach { src -> accSources[src.url] = src }
-                                publishSnapshot(force = true)
-                            }
-                            is StreamEvent.Error -> {
-                                errorMsg = event.message
-                            }
-                            StreamEvent.Completed -> Unit
-                        }
-                    }
-                    if (dirty) {
-                        publishSnapshot(force = true)
-                    }
-                } finally {
-                    frameCoalescer.cancel()
-                }
+        if (lastAssistant.content.isBlank() && lastAssistant.thinkingContent.isNotBlank()) {
+            // Case A: Model spent its budget thinking without returning an answer -> answer directly without thinking
+            val directSystemPrompt = listOf(skillInstructions.trim(), answerDirectlyHint.trim())
+                .filter { it.isNotBlank() }
+                .joinToString("\n\n")
+            generationCoordinator.launchGeneration {
+                repository.deleteMessage(lastAssistant.id)
+                executeStream(
+                    conversationId = convId,
+                    provider = provider,
+                    model = model,
+                    history = historyWithoutLastAssistant,
+                    latestUserText = lastUser.content,
+                    latestAttachments = lastUser.attachments,
+                    thinkMode = false,
+                    searchGrounding = false,
+                    researchMode = false,
+                    systemPrompt = directSystemPrompt,
+                    initialSources = lastAssistant.groundingSources
+                )
             }
-        } catch (e: Exception) {
-            if (e !is kotlinx.coroutines.CancellationException) {
-                errorMsg = e.message ?: "Streaming failed"
+        } else if (lastAssistant.content.isNotBlank()) {
+            // Case B: Model produced partial content before hitting length/timeout -> continue in-place seamlessly
+            val continuationTurn = ChatMessage(
+                id = UUID.randomUUID().toString(),
+                conversationId = convId,
+                role = MessageRole.USER,
+                content = continuePrompt,
+                createdAt = System.currentTimeMillis()
+            )
+            val apiHistory = historyWithoutLastAssistant +
+                lastAssistant.copy(errorMessage = null, isStreaming = false, isThinkingStreaming = false) +
+                continuationTurn
+
+            generationCoordinator.launchGeneration {
+                executeStream(
+                    conversationId = convId,
+                    provider = provider,
+                    model = model,
+                    history = apiHistory,
+                    latestUserText = continuePrompt,
+                    latestAttachments = emptyList(),
+                    thinkMode = false,
+                    searchGrounding = false,
+                    researchMode = false,
+                    systemPrompt = skillInstructions,
+                    existingAssistantId = lastAssistant.id,
+                    existingCreatedAt = lastAssistant.createdAt,
+                    initialContent = lastAssistant.content,
+                    initialThinking = lastAssistant.thinkingContent,
+                    initialSources = lastAssistant.groundingSources
+                )
             }
-        } finally {
-            withContext(NonCancellable) {
-                val finalMsg = buildSnapshot(stillStreaming = false)
-                if (accContent.isNotEmpty() || accThinking.isNotEmpty() || accSources.isNotEmpty() || errorMsg != null) {
-                    repository.saveMessage(finalMsg)
-                    _streamingState.value = StreamingState(message = finalMsg, isGenerating = false)
-                    withTimeoutOrNull(400) {
-                        repository.observeMessages(conversationId).first { list ->
-                            list.any { it.id == assistantId }
-                        }
-                    }
-                }
-                _streamingState.value = StreamingState(message = null, isGenerating = false)
+        } else {
+            regenerateLastResponse()
+        }
+    }
+
+    fun editAndResendMessage(messageId: String, newContent: String) {
+        val state = uiState.value
+        if (state.isGenerating) return
+        val convId = state.activeConversationId ?: return
+        val provider = state.selectedProvider ?: run {
+            viewModelScope.launch {
+                _toastEvents.emit(ChatToast.Resource(R.string.error_select_model_first))
             }
+            return
+        }
+        val model = state.selectedModel ?: run {
+            viewModelScope.launch {
+                _toastEvents.emit(ChatToast.Resource(R.string.error_select_model_first))
+            }
+            return
+        }
+
+        val msgs = state.messages
+        val targetIndex = msgs.indexOfFirst { it.id == messageId && it.role == MessageRole.USER }
+        if (targetIndex < 0) return
+
+        val targetMsg = msgs[targetIndex]
+        val trimmed = newContent.trim()
+        if (trimmed.isEmpty() && targetMsg.attachments.isEmpty() && targetMsg.skillCommand.isBlank()) {
+            return
+        }
+        val effectiveText = trimmed.ifBlank {
+            if (targetMsg.skillCommand.isNotBlank()) "Apply /${targetMsg.skillCommand}." else ""
+        }
+
+        val priorHistory = msgs.take(targetIndex).filter { !it.isStreaming && it.errorMessage == null }
+        val followingIdsToDelete = msgs.drop(targetIndex + 1).map { it.id }
+        val updatedUserMsg = targetMsg.copy(
+            content = effectiveText,
+            errorMessage = null
+        )
+
+        val skillInstructions = if (targetMsg.skillCommand.isNotBlank()) {
+            state.skills.firstOrNull {
+                it.commandName.equals(targetMsg.skillCommand, ignoreCase = true)
+            }?.systemInstructions.orEmpty()
+        } else {
+            ""
+        }
+
+        generationCoordinator.launchGeneration {
+            repository.applyEditedMessage(
+                editedMessage = updatedUserMsg,
+                followingIdsToDelete = followingIdsToDelete
+            )
+            executeStream(
+                conversationId = convId,
+                provider = provider,
+                model = model,
+                history = priorHistory + updatedUserMsg,
+                latestUserText = effectiveText,
+                latestAttachments = updatedUserMsg.attachments,
+                thinkMode = state.thinkModeEnabled,
+                searchGrounding = state.searchGroundingEnabled,
+                researchMode = state.researchModeEnabled,
+                systemPrompt = skillInstructions
+            )
         }
     }
 
     fun stopGeneration() {
-        streamingJob?.cancel()
-        streamingJob = null
-        _streamingState.update { it.copy(isGenerating = false) }
+        generationCoordinator.stopGeneration()
     }
 
     private fun buildConversationTitle(
@@ -784,11 +753,14 @@ class ChatViewModel(private val repository: ChatRepository) : ViewModel() {
     }
 
     companion object {
-        fun factory(repository: ChatRepository): ViewModelProvider.Factory =
+        fun factory(
+            repository: ChatRepository,
+            generationCoordinator: GenerationCoordinator
+        ): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    return ChatViewModel(repository) as T
+                    return ChatViewModel(repository, generationCoordinator) as T
                 }
             }
     }

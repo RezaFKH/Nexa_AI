@@ -27,6 +27,7 @@ class PreferencesStore(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val APP_LANGUAGE = stringPreferencesKey("app_language")
         val SKILLS_SEEDED = booleanPreferencesKey("skills_seeded")
+        val NOTIFICATION_PROMPTED = booleanPreferencesKey("notification_prompted")
     }
 
     val backendEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.BACKEND_ENABLED] ?: false }
@@ -52,6 +53,7 @@ class PreferencesStore(private val context: Context) {
         }
     }
     val skillsSeeded: Flow<Boolean> = context.dataStore.data.map { it[Keys.SKILLS_SEEDED] ?: false }
+    val notificationPrompted: Flow<Boolean> = context.dataStore.data.map { it[Keys.NOTIFICATION_PROMPTED] ?: false }
 
     suspend fun setBackendConfig(enabled: Boolean, url: String) {
         context.dataStore.edit { prefs ->
@@ -94,5 +96,9 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun markSkillsSeeded() {
         context.dataStore.edit { it[Keys.SKILLS_SEEDED] = true }
+    }
+
+    suspend fun markNotificationPrompted() {
+        context.dataStore.edit { it[Keys.NOTIFICATION_PROMPTED] = true }
     }
 }

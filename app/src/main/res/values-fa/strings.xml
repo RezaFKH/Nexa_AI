@@ -188,4 +188,35 @@
         <item quantity="one">%1$d صفحه</item>
         <item quantity="other">%1$d صفحه</item>
     </plurals>
+    <string name="scroll_to_bottom_desc">رفتن به آخرین پیام</string>
+    <string name="in_chat_search_action">جستجو در این گفتگو</string>
+    <string name="in_chat_search_hint">جستجو در پیام‌های این گفتگو…</string>
+    <string name="in_chat_search_counter">\u2066%1$d / %2$d\u2069</string>
+    <string name="in_chat_search_no_matches">\u20660 / 0\u2069</string>
+    <string name="previous_match_desc">نتیجه قبلی</string>
+    <string name="next_match_desc">نتیجه بعدی</string>
+    <string name="close_search_desc">بستن جستجو</string>
+    <string name="search_match_in_thoughts">یافت‌شده در فرآیند تفکر</string>
+    <string name="edit_message_action">ویرایش پیام</string>
+    <string name="edit_message_title">ویرایش و ارسال مجدد پیام</string>
+    <string name="edit_message_hint">متن پیام خود را ویرایش کنید…</string>
+    <string name="edit_message_warning">با ذخیره، پاسخ‌های بعد از این پیام دوباره تولید می‌شوند.</string>
+    <string name="save_and_resend_action">ذخیره و ارسال</string>
+    <string name="continue_response_action">ادامه پاسخ</string>
+    <string name="answer_directly_action">پاسخ مستقیم</string>
+    <string name="continue_prompt_text">Continue seamlessly from exactly where your previous response stopped, without repeating any earlier text.</string>
+    <string name="answer_directly_system_hint">Skip extended chain-of-thought reasoning and immediately write a clear, complete, well-structured final answer based on the attached document and conversation.</string>
+    <string name="close_model_sheet_desc">بستن فهرست مدل‌ها</string>
+    <string name="no_matching_models">مدلی با این عبارت یافت نشد.</string>
+    <string name="notif_channel_progress_name">پاسخ‌های در حال انجام</string>
+    <string name="notif_channel_progress_desc">نمایش بی‌صدا فقط زمانی که یک پاسخ طولانی در پس‌زمینه ادامه دارد.</string>
+    <string name="notif_channel_complete_name">پاسخ‌های آماده</string>
+    <string name="notif_channel_complete_desc">اطلاع‌رسانی هنگام تکمیل پاسخ وقتی خارج از برنامه هستید.</string>
+    <string name="notif_progress_thinking">%1$s در حال تفکر است…</string>
+    <string name="notif_progress_answering">%1$s در حال نوشتن پاسخ است…</string>
+    <string name="notif_progress_searching">%1$s در حال جستجوی منابع است…</string>
+    <string name="notif_complete_title">پاسخ آماده شد • %1$s</string>
+    <string name="notif_complete_fallback_body">برای مشاهده پاسخ کامل ضربه بزنید.</string>
+    <string name="notif_error_title">پاسخ متوقف شد • %1$s</string>
+    <string name="notif_error_fallback_body">برای تلاش مجدد یا ادامه پاسخ ضربه بزنید.</string>
 </resources>

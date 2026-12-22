@@ -122,6 +122,83 @@ object AttachmentHelper {
         }
     }
 
+    private val PUA_OR_REPLACEMENT_RUN = Regex("""[\uE000-\uF8FF\uFFFD]+(?:\s+[\uE000-\uF8FF\uFFFD]+)*""")
+    private val MULTI_SPACE_REGEX = Regex("""[ \t]{3,}""")
+    private val MULTI_NEWLINE_REGEX = Regex("""\n{3,}""")
+    private val HYPHEN_BREAK_REGEX = Regex("""([A-Za-z]{2,})-\r?\n([a-z]{2,})""")
+    private val ZERO_WIDTH_NOISE_REGEX = Regex("""[\u00AD\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]""")
+
+    /**
+     * Cleans PDFBox extraction artifacts that bloat tokens and confuse reasoning models
+     * (control chars, Private Use Area math font garbage, soft hyphens, ligatures, broken
+     * line-end hyphenation, and huge horizontal positioning gaps) while preserving Persian
+     * ZWNJ (\u200C) and standard Unicode math/scripts.
+     */
+    internal fun sanitizePdfPageText(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val sb = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            when {
+                // Skip lone UTF-16 surrogates
+                Character.isHighSurrogate(ch) -> {
+                    if (i + 1 < raw.length && Character.isLowSurrogate(raw[i + 1])) {
+                        sb.append(ch).append(raw[i + 1])
+                        i += 2
+                    } else {
+                        i++
+                    }
+                    continue
+                }
+                Character.isLowSurrogate(ch) -> {
+                    i++
+                    continue
+                }
+                // Normalize CR/LF and drop non-whitespace ASCII control chars
+                ch == '\r' -> sb.append('\n')
+                ch == '\n' || ch == '\t' -> sb.append(ch)
+                ch.code < 0x20 || ch.code == 0x7F -> {
+                    // Replace form-feed / vertical-tab with newline, drop other control bytes
+                    if (ch == '\u000B' || ch == '\u000C') sb.append('\n')
+                }
+                // Normalize common PDF typographic ligatures
+                ch == '\uFB00' -> sb.append("ff")
+                ch == '\uFB01' -> sb.append("fi")
+                ch == '\uFB02' -> sb.append("fl")
+                ch == '\uFB03' -> sb.append("ffi")
+                ch == '\uFB04' -> sb.append("ffl")
+                ch == '\uFB05' -> sb.append("st")
+                ch == '\uFB06' -> sb.append("st")
+                // Normalize non-breaking space to regular space
+                ch == '\u00A0' -> sb.append(' ')
+                else -> sb.append(ch)
+            }
+            i++
+        }
+
+        var cleaned = ZERO_WIDTH_NOISE_REGEX.replace(sb.toString(), "")
+        // Collapse runs of undecodable Private Use Area / replacement glyphs so models don't spin on garbage
+        var placeholderCount = 0
+        cleaned = PUA_OR_REPLACEMENT_RUN.replace(cleaned) {
+            placeholderCount++
+            " [?] "
+        }
+        // Re-join hyphenated English words broken across lines (e.g. "optimi-\nzation" -> "optimization")
+        cleaned = HYPHEN_BREAK_REGEX.replace(cleaned) { m -> m.groupValues[1] + m.groupValues[2] }
+        // Collapse excessive positioning spaces emitted by PDFTextStripper sortByPosition=true
+        cleaned = MULTI_SPACE_REGEX.replace(cleaned, "  ")
+        // Trim trailing whitespace per line and collapse 3+ blank lines
+        cleaned = cleaned.lines().joinToString("\n") { it.trimEnd() }
+        cleaned = MULTI_NEWLINE_REGEX.replace(cleaned, "\n\n").trim()
+
+        // If a page contains many undecodable math/font glyphs, hint the model once instead of letting it loop
+        if (placeholderCount >= 8 && cleaned.isNotBlank()) {
+            cleaned += "\n[Note: Some math symbols/formulas on this page could not be decoded cleanly as text.]"
+        }
+        return cleaned
+    }
+
     internal fun formatPdfPagesText(
         pageTexts: List<String>,
         totalPages: Int = pageTexts.size,
@@ -130,7 +207,7 @@ object AttachmentHelper {
         if (pageTexts.isEmpty() || totalPages <= 0) return null
         val sb = StringBuilder()
         pageTexts.forEachIndexed { index, rawPageText ->
-            val pageText = rawPageText.trim()
+            val pageText = sanitizePdfPageText(rawPageText)
             if (pageText.isNotBlank()) {
                 sb.append("[Page ").append(index + 1).append('/').append(totalPages).append("]\n")
                 sb.append(pageText).append("\n\n")
@@ -176,7 +253,7 @@ object AttachmentHelper {
                 for (page in 1..totalPages) {
                     stripper.startPage = page
                     stripper.endPage = page
-                    val pageText = stripper.getText(doc)
+                    val pageText = sanitizePdfPageText(stripper.getText(doc))
                     pageTexts += pageText
                     totalChars += pageText.length + 24
                     if (totalChars >= MAX_EXTRACTED_TEXT_CHARS) break

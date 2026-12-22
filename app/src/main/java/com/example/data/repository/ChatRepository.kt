@@ -628,6 +628,43 @@ class ChatRepository(
         messageDao.deleteMessage(messageId)
     }
 
+    suspend fun applyEditedMessage(
+        editedMessage: ChatMessage,
+        followingIdsToDelete: List<String>
+    ) {
+        val storedAttachments = editedMessage.attachments.map {
+            it.copy(
+                base64Data = null,
+                pageImagesBase64 = emptyList(),
+                extractedText = truncateTextToUtf8Bytes(it.extractedText, MAX_STORED_ATTACHMENT_UTF8_BYTES)
+            )
+        }
+        val entity = MessageEntity(
+            id = editedMessage.id,
+            conversationId = editedMessage.conversationId,
+            role = editedMessage.role.name,
+            content = editedMessage.content,
+            thinkingContent = editedMessage.thinkingContent,
+            modelId = editedMessage.modelId,
+            providerName = editedMessage.providerName,
+            skillCommand = editedMessage.skillCommand,
+            attachmentsJson = attachmentAdapter.toJson(storedAttachments),
+            groundingSourcesJson = groundingAdapter.toJson(editedMessage.groundingSources),
+            errorMessage = editedMessage.errorMessage,
+            createdAt = editedMessage.createdAt
+        )
+        messageDao.replaceMessageAndDeleteFollowing(
+            editedMessage = entity,
+            followingIdsToDelete = followingIdsToDelete
+        )
+        val preview = editedMessage.content.replace("\n", " ").trim().take(90)
+        conversationDao.updatePreview(
+            id = editedMessage.conversationId,
+            updatedAt = System.currentTimeMillis(),
+            previewText = preview
+        )
+    }
+
     suspend fun streamAssistantResponse(
         conversationId: String,
         provider: AiProvider,

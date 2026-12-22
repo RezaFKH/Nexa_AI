@@ -188,4 +188,35 @@
         <item quantity="one">%1$d page</item>
         <item quantity="other">%1$d pages</item>
     </plurals>
+    <string name="scroll_to_bottom_desc">Scroll to latest message</string>
+    <string name="in_chat_search_action">Search in conversation</string>
+    <string name="in_chat_search_hint">Search in this chat…</string>
+    <string name="in_chat_search_counter">%1$d / %2$d</string>
+    <string name="in_chat_search_no_matches">0 / 0</string>
+    <string name="previous_match_desc">Previous match</string>
+    <string name="next_match_desc">Next match</string>
+    <string name="close_search_desc">Close search</string>
+    <string name="search_match_in_thoughts">Match in thoughts</string>
+    <string name="edit_message_action">Edit message</string>
+    <string name="edit_message_title">Edit &amp; resend message</string>
+    <string name="edit_message_hint">Update your message…</string>
+    <string name="edit_message_warning">Saving will regenerate replies after this message.</string>
+    <string name="save_and_resend_action">Save &amp; Send</string>
+    <string name="continue_response_action">Continue</string>
+    <string name="answer_directly_action">Answer directly</string>
+    <string name="continue_prompt_text">Continue seamlessly from exactly where your previous response stopped, without repeating any earlier text.</string>
+    <string name="answer_directly_system_hint">Skip extended chain-of-thought reasoning and immediately write a clear, complete, well-structured final answer based on the attached document and conversation.</string>
+    <string name="close_model_sheet_desc">Close model selector</string>
+    <string name="no_matching_models">No matching models found.</string>
+    <string name="notif_channel_progress_name">Active responses</string>
+    <string name="notif_channel_progress_desc">Quiet progress shown only when a long response continues in the background.</string>
+    <string name="notif_channel_complete_name">Completed responses</string>
+    <string name="notif_channel_complete_desc">Notifies you when a response finishes while you are away from the app.</string>
+    <string name="notif_progress_thinking">%1$s is thinking…</string>
+    <string name="notif_progress_answering">%1$s is writing a response…</string>
+    <string name="notif_progress_searching">%1$s is searching sources…</string>
+    <string name="notif_complete_title">Response ready • %1$s</string>
+    <string name="notif_complete_fallback_body">Tap to view the completed answer.</string>
+    <string name="notif_error_title">Response stopped • %1$s</string>
+    <string name="notif_error_fallback_body">Tap to retry or continue in the app.</string>
 </resources>

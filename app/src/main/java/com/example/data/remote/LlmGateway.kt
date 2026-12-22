@@ -21,10 +21,13 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSource
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.EOFException
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 sealed class StreamEvent {
     data class ThinkingDelta(val text: String) : StreamEvent()
@@ -55,9 +58,23 @@ internal data class FittedInputPayload(
     val messages: List<FittedChatMessage>
 )
 
+internal data class OpenAiSseState(
+    val insideThinkTag: Boolean = false,
+    val pendingTagBuffer: String = "",
+    val finishReason: String? = null
+)
+
 class LlmGateway(private val okHttpClient: OkHttpClient) {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val streamingClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .connectTimeout(60, TimeUnit.SECONDS)
+            .readTimeout(600, TimeUnit.SECONDS)
+            .writeTimeout(300, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
 
     suspend fun fetchModels(
         providerType: ProviderType,
@@ -271,51 +288,60 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
         val enableSearch = searchGrounding && model.supportsSearchGrounding && providerType == ProviderType.GEMINI
 
         val request: Request = try {
-            when (providerType) {
-                ProviderType.GEMINI -> buildGeminiRequest(
-                    baseUrl = cleanBase,
-                    apiKey = cleanKey,
-                    modelId = model.modelId,
-                    maxInputTokens = model.contextWindow,
-                    history = history,
-                    latestAttachments = pendingAttachments,
-                    supportsThinking = model.supportsThinking,
-                    thinkMode = enableThink,
-                    searchGrounding = enableSearch,
-                    systemPrompt = systemPrompt
-                )
-                ProviderType.ANTHROPIC -> buildAnthropicRequest(
-                    baseUrl = cleanBase,
-                    apiKey = cleanKey,
-                    modelId = model.modelId,
-                    maxInputTokens = model.contextWindow,
-                    history = history,
-                    latestAttachments = pendingAttachments,
-                    thinkMode = enableThink,
-                    systemPrompt = systemPrompt
-                )
-                else -> buildOpenAiRequest(
-                    providerType = providerType,
-                    baseUrl = cleanBase,
-                    apiKey = cleanKey,
-                    modelId = model.modelId,
-                    maxInputTokens = model.contextWindow,
-                    history = history,
-                    latestAttachments = pendingAttachments,
-                    supportsThinking = model.supportsThinking,
-                    thinkMode = enableThink,
-                    systemPrompt = systemPrompt
-                )
-            }
+            buildStreamRequest(
+                providerType = providerType,
+                baseUrl = cleanBase,
+                apiKey = cleanKey,
+                model = model,
+                history = history,
+                latestAttachments = pendingAttachments,
+                thinkMode = enableThink,
+                searchGrounding = enableSearch,
+                systemPrompt = systemPrompt,
+                includeOptionalReasoningParams = true
+            )
         } catch (e: Exception) {
             trySend(StreamEvent.Error(e.message ?: "Failed to build request"))
             close()
             return@callbackFlow
         }
 
-        val call: Call = okHttpClient.newCall(request)
+        var activeCall: Call = streamingClient.newCall(request)
         try {
-            call.execute().use { resp ->
+            var response = activeCall.execute()
+            // Retry once without optional reasoning/max_tokens fields if a strict OpenAI-compatible server rejects them
+            if (!response.isSuccessful && response.code == 400 && providerType != ProviderType.GEMINI && providerType != ProviderType.ANTHROPIC) {
+                val errBody = response.body?.string().orEmpty()
+                val lowerErr = errBody.lowercase(Locale.ROOT)
+                val rejectedOptionalParam = lowerErr.contains("reasoning") ||
+                    lowerErr.contains("include_reasoning") ||
+                    lowerErr.contains("max_tokens") ||
+                    lowerErr.contains("thinking")
+                if (rejectedOptionalParam) {
+                    response.close()
+                    val fallbackReq = buildStreamRequest(
+                        providerType = providerType,
+                        baseUrl = cleanBase,
+                        apiKey = cleanKey,
+                        model = model,
+                        history = history,
+                        latestAttachments = pendingAttachments,
+                        thinkMode = enableThink,
+                        searchGrounding = enableSearch,
+                        systemPrompt = systemPrompt,
+                        includeOptionalReasoningParams = false
+                    )
+                    activeCall = streamingClient.newCall(fallbackReq)
+                    response = activeCall.execute()
+                } else {
+                    response.close()
+                    trySend(StreamEvent.Error(extractErrorMessage(errBody, "HTTP 400")))
+                    close()
+                    return@callbackFlow
+                }
+            }
+
+            response.use { resp ->
                 if (!resp.isSuccessful) {
                     val errBody = resp.body?.string().orEmpty()
                     trySend(StreamEvent.Error(extractErrorMessage(errBody, "HTTP ${resp.code}")))
@@ -328,33 +354,194 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
                     return@callbackFlow
                 }
 
-                var insideThinkTag = false
+                var openAiState = OpenAiSseState()
+                var finishReason: String? = null
+                var receivedContent = false
+                var receivedThinking = false
+                var receivedError = false
+                var sawDone = false
+
+                val trackAndSend: (StreamEvent) -> Unit = { event ->
+                    when (event) {
+                        is StreamEvent.ContentDelta -> if (event.text.isNotEmpty()) receivedContent = true
+                        is StreamEvent.ThinkingDelta -> if (event.text.isNotEmpty()) receivedThinking = true
+                        is StreamEvent.Error -> receivedError = true
+                        else -> Unit
+                    }
+                    trySend(event)
+                }
+
                 while (!source.exhausted()) {
                     val line = source.readUtf8Line() ?: break
                     if (!line.startsWith("data:")) continue
                     val data = line.removePrefix("data:").trim()
-                    if (data.isEmpty() || data == "[DONE]") continue
+                    if (data.isEmpty()) continue
+                    if (data == "[DONE]") {
+                        sawDone = true
+                        break
+                    }
 
                     when (providerType) {
-                        ProviderType.GEMINI -> parseGeminiSse(data) { trySend(it) }
-                        ProviderType.ANTHROPIC -> parseAnthropicSse(data) { trySend(it) }
+                        ProviderType.GEMINI -> {
+                            val fr = parseGeminiSse(data, trackAndSend)
+                            if (fr != null) finishReason = fr
+                        }
+                        ProviderType.ANTHROPIC -> {
+                            val sr = parseAnthropicSse(data, trackAndSend)
+                            if (sr != null) finishReason = sr
+                        }
                         else -> {
-                            insideThinkTag = parseOpenAiSse(data, insideThinkTag) { trySend(it) }
+                            openAiState = parseOpenAiSse(data, openAiState, trackAndSend)
+                            if (openAiState.finishReason != null) {
+                                finishReason = openAiState.finishReason
+                            }
+                        }
+                    }
+                }
+
+                // Flush any trailing buffered text that looked like a partial <think> tag
+                if (openAiState.pendingTagBuffer.isNotEmpty()) {
+                    val trailingEvent = if (openAiState.insideThinkTag) {
+                        StreamEvent.ThinkingDelta(openAiState.pendingTagBuffer)
+                    } else {
+                        StreamEvent.ContentDelta(openAiState.pendingTagBuffer)
+                    }
+                    trackAndSend(trailingEvent)
+                }
+
+                if (!receivedError) {
+                    val normalizedFinish = finishReason?.lowercase(Locale.ROOT)
+                    val hitLength = normalizedFinish == "length" ||
+                        normalizedFinish == "max_tokens" ||
+                        normalizedFinish == "max_output_tokens"
+                    val hitSafety = normalizedFinish == "content_filter" ||
+                        normalizedFinish == "safety" ||
+                        normalizedFinish == "recitation" ||
+                        normalizedFinish == "refusal" ||
+                        normalizedFinish == "prohibited_content"
+
+                    when {
+                        receivedThinking && !receivedContent && hitLength -> {
+                            trackAndSend(
+                                StreamEvent.Error(
+                                    "The model reached its output length limit during reasoning before producing a final answer. Tap Answer directly to write the explanation without extended reasoning, or turn off Think mode for very long documents."
+                                )
+                            )
+                        }
+                        receivedThinking && !receivedContent && hitSafety -> {
+                            trackAndSend(
+                                StreamEvent.Error(
+                                    "The provider stopped the response due to a content/safety filter ($finishReason) after reasoning."
+                                )
+                            )
+                        }
+                        receivedThinking && !receivedContent -> {
+                            val detail = if (!sawDone && normalizedFinish == null) {
+                                "The connection ended while the model was still reasoning."
+                            } else {
+                                "The model finished reasoning without returning a final answer${finishReason?.let { " (reason: $it)" }.orEmpty()}."
+                            }
+                            trackAndSend(
+                                StreamEvent.Error(
+                                    "$detail Tap Answer directly to generate the final answer without extended reasoning, or turn off Think mode for heavy PDFs."
+                                )
+                            )
+                        }
+                        receivedContent && hitLength -> {
+                            trackAndSend(
+                                StreamEvent.Error(
+                                    "Response reached the model's output length limit and was cut off. Tap Continue to finish the rest."
+                                )
+                            )
+                        }
+                        !receivedContent && !receivedThinking -> {
+                            val reasonHint = finishReason?.let { " (reason: $it)" }.orEmpty()
+                            trackAndSend(
+                                StreamEvent.Error(
+                                    "The model returned an empty response$reasonHint. Please try again or switch to another model."
+                                )
+                            )
                         }
                     }
                 }
                 trySend(StreamEvent.Completed)
             }
         } catch (e: Exception) {
-            if (!call.isCanceled()) {
-                trySend(StreamEvent.Error(e.message ?: "Streaming interrupted"))
+            if (!activeCall.isCanceled()) {
+                val friendlyMessage = when (e) {
+                    is SocketTimeoutException ->
+                        "Request timed out waiting for the model. Large multi-page PDFs with formulas can cause long reasoning times—try disabling Think mode or tap Continue."
+                    is EOFException ->
+                        "The stream closed unexpectedly before the model finished answering. Tap Continue or Retry."
+                    else -> e.message ?: "Streaming interrupted"
+                }
+                trySend(StreamEvent.Error(friendlyMessage))
             }
         } finally {
             close()
         }
 
-        awaitClose { call.cancel() }
+        awaitClose { activeCall.cancel() }
     }.flowOn(Dispatchers.IO)
+
+    private fun buildStreamRequest(
+        providerType: ProviderType,
+        baseUrl: String,
+        apiKey: String,
+        model: AiModel,
+        history: List<ChatMessage>,
+        latestAttachments: List<ChatAttachment>,
+        thinkMode: Boolean,
+        searchGrounding: Boolean,
+        systemPrompt: String,
+        includeOptionalReasoningParams: Boolean
+    ): Request = when (providerType) {
+        ProviderType.GEMINI -> buildGeminiRequest(
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            modelId = model.modelId,
+            maxInputTokens = model.contextWindow,
+            history = history,
+            latestAttachments = latestAttachments,
+            supportsThinking = model.supportsThinking,
+            thinkMode = thinkMode,
+            searchGrounding = searchGrounding,
+            systemPrompt = systemPrompt
+        )
+        ProviderType.ANTHROPIC -> buildAnthropicRequest(
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            modelId = model.modelId,
+            maxInputTokens = model.contextWindow,
+            history = history,
+            latestAttachments = latestAttachments,
+            thinkMode = thinkMode,
+            systemPrompt = systemPrompt
+        )
+        else -> buildOpenAiRequest(
+            providerType = providerType,
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            modelId = model.modelId,
+            maxInputTokens = model.contextWindow,
+            history = history,
+            latestAttachments = latestAttachments,
+            supportsThinking = model.supportsThinking,
+            thinkMode = thinkMode,
+            systemPrompt = systemPrompt,
+            includeOptionalReasoningParams = includeOptionalReasoningParams
+        )
+    }
+
+    internal fun computeReservedOutputTokens(totalContextWindow: Int): Int {
+        val total = totalContextWindow.coerceAtLeast(1024)
+        return when {
+            total >= 64_000 -> 16_384
+            total >= 16_000 -> (total * 0.25).toInt()
+            total >= 2_048 -> (total * 0.20).toInt()
+            else -> 0
+        }
+    }
 
     internal fun fitToModelInputBudget(
         maxInputTokens: Int,
@@ -362,7 +549,9 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
         history: List<ChatMessage>,
         latestAttachments: List<ChatAttachment>
     ): FittedInputPayload {
-        val totalBudget = maxInputTokens.coerceAtLeast(1024)
+        val contextLimit = maxInputTokens.coerceAtLeast(1024)
+        val reservedOutput = computeReservedOutputTokens(contextLimit)
+        val totalBudget = (contextLimit - reservedOutput).coerceAtLeast(512)
         var cleanSystem = systemPrompt.trim()
         var systemTokens = 0
         if (cleanSystem.isNotEmpty()) {
@@ -396,7 +585,7 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
             message = lastMsg,
             attachments = effectiveLastAttachments,
             budgetTokens = remainingBudget,
-            modelMaxInputTokens = totalBudget
+            modelMaxInputTokens = contextLimit
         )
         val lastUsedTokens = estimateFittedMessageTokens(fittedLast)
         remainingBudget = (remainingBudget - lastUsedTokens).coerceAtLeast(0)
@@ -597,8 +786,9 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
         if (supportsThinking) {
             val thinkingConfig = JSONObject()
             if (thinkMode) {
+                val budget = if (maxInputTokens >= 200_000) 8192 else 4096
                 thinkingConfig
-                    .put("thinkingBudget", 4096)
+                    .put("thinkingBudget", budget)
                     .put("includeThoughts", true)
             } else {
                 thinkingConfig.put("includeThoughts", false)
@@ -698,7 +888,7 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
 
         val payload = JSONObject()
             .put("model", modelId)
-            .put("max_tokens", if (thinkMode) 12000 else 8192)
+            .put("max_tokens", if (thinkMode) 16384 else 8192)
             .put("stream", true)
             .put("messages", messages)
 
@@ -711,7 +901,7 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
                 "thinking",
                 JSONObject()
                     .put("type", "enabled")
-                    .put("budget_tokens", 4096)
+                    .put("budget_tokens", 6144)
             )
         }
 
@@ -733,7 +923,8 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
         latestAttachments: List<ChatAttachment>,
         supportsThinking: Boolean,
         thinkMode: Boolean,
-        systemPrompt: String
+        systemPrompt: String,
+        includeOptionalReasoningParams: Boolean = true
     ): Request {
         val url = if (baseUrl.endsWith("/v1")) "$baseUrl/chat/completions" else "$baseUrl/v1/chat/completions"
         val fitted = fitToModelInputBudget(maxInputTokens, systemPrompt, history, latestAttachments)
@@ -805,21 +996,38 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
             .put("stream", true)
             .put("messages", messages)
 
-        if (supportsThinking) {
-            val lower = modelId.lowercase(Locale.ROOT)
-            val isReasoningEffortModel = lower.startsWith("o1") || lower.startsWith("o3") ||
-                lower.startsWith("o4") || lower.contains("gpt-5") || lower.contains("gpt5") ||
-                lower.contains("gpt-6") || lower.contains("gpt6")
-            if (providerType == ProviderType.OPENROUTER) {
-                if (thinkMode) {
-                    payload.put("include_reasoning", true)
-                    payload.put("reasoning", JSONObject().put("effort", "medium"))
-                } else {
-                    payload.put("include_reasoning", false)
-                    payload.put("reasoning", JSONObject().put("effort", "none").put("exclude", true))
+        if (includeOptionalReasoningParams) {
+            val usedInputTokens = ContextWindowEstimator.estimateTokens(fitted.systemPrompt) +
+                fitted.messages.sumOf { estimateFittedMessageTokens(it) }
+            val remainingForOutput = (maxInputTokens - usedInputTokens).coerceAtLeast(0)
+            val safeOutputCap = remainingForOutput.coerceAtMost(16_384)
+
+            if (providerType == ProviderType.OPENROUTER && safeOutputCap >= 2048) {
+                payload.put("max_tokens", safeOutputCap)
+            }
+
+            if (supportsThinking) {
+                val lower = modelId.lowercase(Locale.ROOT)
+                val isReasoningEffortModel = lower.startsWith("o1") || lower.startsWith("o3") ||
+                    lower.startsWith("o4") || lower.contains("gpt-5") || lower.contains("gpt5") ||
+                    lower.contains("gpt-6") || lower.contains("gpt6")
+                if (providerType == ProviderType.OPENROUTER) {
+                    if (thinkMode) {
+                        payload.put("include_reasoning", true)
+                        if (safeOutputCap >= 4096) {
+                            // Cap reasoning below half of max_tokens so plenty of budget remains for the final answer
+                            val reasoningBudget = (safeOutputCap * 0.42).toInt().coerceIn(1024, 6144)
+                            payload.put("reasoning", JSONObject().put("max_tokens", reasoningBudget))
+                        } else {
+                            payload.put("reasoning", JSONObject().put("effort", "medium"))
+                        }
+                    } else {
+                        payload.put("include_reasoning", false)
+                        payload.put("reasoning", JSONObject().put("exclude", true))
+                    }
+                } else if (isReasoningEffortModel) {
+                    payload.put("reasoning_effort", if (thinkMode) "medium" else "low")
                 }
-            } else if (isReasoningEffortModel) {
-                payload.put("reasoning_effort", if (thinkMode) "medium" else "low")
             }
         }
 
@@ -830,17 +1038,35 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
             .build()
     }
 
-    private fun parseGeminiSse(jsonStr: String, emit: (StreamEvent) -> Unit) {
-        val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return
-        val candidates = obj.optJSONArray("candidates") ?: return
-        if (candidates.length() == 0) return
+    private fun optNonNullString(obj: JSONObject, key: String): String {
+        if (!obj.has(key) || obj.isNull(key)) return ""
+        return obj.optString(key, "")
+    }
+
+    internal fun parseGeminiSse(jsonStr: String, emit: (StreamEvent) -> Unit): String? {
+        val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return null
+        val errObj = obj.optJSONObject("error")
+        if (errObj != null) {
+            emit(StreamEvent.Error(optNonNullString(errObj, "message").ifBlank { "Gemini stream error" }))
+            return "error"
+        }
+
+        val promptFeedback = obj.optJSONObject("promptFeedback")
+        val blockReason = promptFeedback?.let { optNonNullString(it, "blockReason") }.orEmpty()
+        if (blockReason.isNotBlank()) {
+            emit(StreamEvent.Error("Prompt blocked by provider ($blockReason)."))
+            return blockReason
+        }
+
+        val candidates = obj.optJSONArray("candidates") ?: return null
+        if (candidates.length() == 0) return null
         val firstCandidate = candidates.getJSONObject(0)
 
         val parts = firstCandidate.optJSONObject("content")?.optJSONArray("parts")
         if (parts != null) {
             for (i in 0 until parts.length()) {
                 val part = parts.getJSONObject(i)
-                val text = part.optString("text", "")
+                val text = optNonNullString(part, "text")
                 if (text.isEmpty()) continue
                 if (part.optBoolean("thought", false)) {
                     emit(StreamEvent.ThinkingDelta(text))
@@ -856,88 +1082,165 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
             val sources = mutableListOf<GroundingSource>()
             for (i in 0 until chunks.length()) {
                 val web = chunks.optJSONObject(i)?.optJSONObject("web") ?: continue
-                val uri = web.optString("uri", "").trim()
+                val uri = optNonNullString(web, "uri").trim()
                 if (uri.isEmpty()) continue
-                val title = web.optString("title", "").trim().ifBlank { uri }
+                val title = optNonNullString(web, "title").trim().ifBlank { uri }
                 sources += GroundingSource(title = title, url = uri)
             }
             if (sources.isNotEmpty()) {
                 emit(StreamEvent.GroundingSources(sources.distinctBy { it.url }))
             }
         }
+
+        return optNonNullString(firstCandidate, "finishReason").ifBlank { null }
     }
 
-    private fun parseAnthropicSse(jsonStr: String, emit: (StreamEvent) -> Unit) {
-        val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return
-        if (obj.optString("type") == "content_block_delta") {
-            val delta = obj.optJSONObject("delta") ?: return
-            when (delta.optString("type")) {
-                "thinking_delta" -> {
-                    val t = delta.optString("thinking", "")
-                    if (t.isNotEmpty()) emit(StreamEvent.ThinkingDelta(t))
-                }
-                "text_delta" -> {
-                    val t = delta.optString("text", "")
-                    if (t.isNotEmpty()) emit(StreamEvent.ContentDelta(t))
-                }
+    internal fun parseAnthropicSse(jsonStr: String, emit: (StreamEvent) -> Unit): String? {
+        val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return null
+        return when (optNonNullString(obj, "type")) {
+            "error" -> {
+                val errObj = obj.optJSONObject("error")
+                val msg = errObj?.let { optNonNullString(it, "message") }?.ifBlank { null }
+                    ?: "Anthropic stream error"
+                emit(StreamEvent.Error(msg))
+                "error"
             }
+            "content_block_delta" -> {
+                val delta = obj.optJSONObject("delta") ?: return null
+                when (optNonNullString(delta, "type")) {
+                    "thinking_delta" -> {
+                        val t = optNonNullString(delta, "thinking")
+                        if (t.isNotEmpty()) emit(StreamEvent.ThinkingDelta(t))
+                    }
+                    "text_delta" -> {
+                        val t = optNonNullString(delta, "text")
+                        if (t.isNotEmpty()) emit(StreamEvent.ContentDelta(t))
+                    }
+                }
+                null
+            }
+            "message_delta" -> {
+                val delta = obj.optJSONObject("delta") ?: return null
+                optNonNullString(delta, "stop_reason").ifBlank { null }
+            }
+            else -> null
         }
     }
 
-    private fun parseOpenAiSse(
+    internal fun parseOpenAiSse(
         jsonStr: String,
-        initiallyInsideThinkTag: Boolean,
+        state: OpenAiSseState,
         emit: (StreamEvent) -> Unit
-    ): Boolean {
-        var insideThink = initiallyInsideThinkTag
-        val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return insideThink
-        val choices = obj.optJSONArray("choices") ?: return insideThink
-        if (choices.length() == 0) return insideThink
-        val delta = choices.getJSONObject(0).optJSONObject("delta") ?: return insideThink
+    ): OpenAiSseState {
+        var insideThink = state.insideThinkTag
+        var pendingTag = state.pendingTagBuffer
+        var finishReason = state.finishReason
 
-        val reasoning = delta.optString("reasoning_content").ifEmpty { delta.optString("reasoning") }
+        val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return state
+        val errObj = obj.optJSONObject("error")
+        if (errObj != null) {
+            val code = optNonNullString(errObj, "code").ifBlank { null }
+            val rawMsg = optNonNullString(errObj, "message").ifBlank { "Model stream error" }
+            val formatted = if (code != null && !rawMsg.contains(code)) "$rawMsg (code: $code)" else rawMsg
+            emit(StreamEvent.Error(formatted))
+            return state.copy(finishReason = "error")
+        }
+
+        val choices = obj.optJSONArray("choices") ?: return state
+        if (choices.length() == 0) return state
+        val choice = choices.getJSONObject(0)
+        val chunkFinish = optNonNullString(choice, "finish_reason").ifBlank { null }
+        if (chunkFinish != null) {
+            finishReason = chunkFinish
+        }
+
+        val delta = choice.optJSONObject("delta")
+            ?: return OpenAiSseState(insideThink, pendingTag, finishReason)
+
+        val reasoning = optNonNullString(delta, "reasoning_content")
+            .ifEmpty { optNonNullString(delta, "reasoning") }
+            .ifEmpty { optNonNullString(delta, "thought") }
         if (reasoning.isNotEmpty()) {
             emit(StreamEvent.ThinkingDelta(reasoning))
         }
 
-        val content = delta.optString("content", "")
+        // OpenRouter structured reasoning_details array
+        val reasoningDetails = delta.optJSONArray("reasoning_details")
+        if (reasoningDetails != null) {
+            for (i in 0 until reasoningDetails.length()) {
+                val item = reasoningDetails.optJSONObject(i) ?: continue
+                val detailText = optNonNullString(item, "text")
+                    .ifEmpty { optNonNullString(item, "summary") }
+                if (detailText.isNotEmpty()) {
+                    emit(StreamEvent.ThinkingDelta(detailText))
+                }
+            }
+        }
+
+        val content = optNonNullString(delta, "content")
         if (content.isNotEmpty()) {
-            var remaining = content
+            var remaining = pendingTag + content
+            pendingTag = ""
             while (remaining.isNotEmpty()) {
-                if (!insideThink) {
-                    val startIdx = remaining.indexOf("<think>")
-                    if (startIdx >= 0) {
-                        val before = remaining.substring(0, startIdx)
-                        if (before.isNotEmpty()) emit(StreamEvent.ContentDelta(before))
-                        insideThink = true
-                        remaining = remaining.substring(startIdx + "<think>".length)
-                    } else {
-                        emit(StreamEvent.ContentDelta(remaining))
-                        remaining = ""
+                val targetTag = if (!insideThink) "<think>" else "</think>"
+                val tagIdx = remaining.indexOf(targetTag)
+                if (tagIdx >= 0) {
+                    val before = remaining.substring(0, tagIdx)
+                    if (before.isNotEmpty()) {
+                        emit(
+                            if (insideThink) StreamEvent.ThinkingDelta(before)
+                            else StreamEvent.ContentDelta(before)
+                        )
                     }
+                    insideThink = !insideThink
+                    remaining = remaining.substring(tagIdx + targetTag.length)
                 } else {
-                    val endIdx = remaining.indexOf("</think>")
-                    if (endIdx >= 0) {
-                        val thought = remaining.substring(0, endIdx)
-                        if (thought.isNotEmpty()) emit(StreamEvent.ThinkingDelta(thought))
-                        insideThink = false
-                        remaining = remaining.substring(endIdx + "</think>".length)
+                    // Hold back a tiny suffix if it is a prefix of <think> or </think> split across chunks
+                    val partialLen = longestTagPrefixSuffix(remaining, targetTag)
+                    if (partialLen > 0) {
+                        val safe = remaining.substring(0, remaining.length - partialLen)
+                        if (safe.isNotEmpty()) {
+                            emit(
+                                if (insideThink) StreamEvent.ThinkingDelta(safe)
+                                else StreamEvent.ContentDelta(safe)
+                            )
+                        }
+                        pendingTag = remaining.substring(remaining.length - partialLen)
+                        remaining = ""
                     } else {
-                        emit(StreamEvent.ThinkingDelta(remaining))
+                        emit(
+                            if (insideThink) StreamEvent.ThinkingDelta(remaining)
+                            else StreamEvent.ContentDelta(remaining)
+                        )
                         remaining = ""
                     }
                 }
             }
         }
-        return insideThink
+
+        return OpenAiSseState(
+            insideThinkTag = insideThink,
+            pendingTagBuffer = pendingTag,
+            finishReason = finishReason
+        )
+    }
+
+    private fun longestTagPrefixSuffix(text: String, tag: String): Int {
+        val maxLen = minOf(text.length, tag.length - 1)
+        for (len in maxLen downTo 1) {
+            if (text.endsWith(tag.substring(0, len))) {
+                return len
+            }
+        }
+        return 0
     }
 
     private fun extractErrorMessage(body: String, fallback: String): String {
         return runCatching {
             val root = JSONObject(body)
             val errObj = root.optJSONObject("error")
-            errObj?.optString("message")?.ifBlank { null }
-                ?: root.optString("message").ifBlank { null }
+            errObj?.let { optNonNullString(it, "message") }?.ifBlank { null }
+                ?: optNonNullString(root, "message").ifBlank { null }
                 ?: fallback
         }.getOrDefault(fallback)
     }
@@ -946,9 +1249,22 @@ class LlmGateway(private val okHttpClient: OkHttpClient) {
         val id = modelId.lowercase(Locale.ROOT)
         return id.contains("thinking") ||
             id.contains("reasoner") ||
+            id.contains("reasoning") ||
             id.contains("-r1") ||
-            id.contains("deepseek-r1") ||
+            id.contains("deepseek-r") ||
             id.contains("qwq") ||
+            id.contains("qwen3") ||
+            id.contains("qwen-3") ||
+            id.contains("qwen4") ||
+            id.contains("qwen-4") ||
+            id.contains("glm-4.5") ||
+            id.contains("glm-4.6") ||
+            id.contains("glm-5") ||
+            id.contains("kimi-k2") ||
+            id.contains("magistral") ||
+            id.contains("minimax-m") ||
+            id.contains("hermes-4") ||
+            id.contains("nemotron-ultra") ||
             id.startsWith("o1") ||
             id.startsWith("o3") ||
             id.startsWith("o4") ||

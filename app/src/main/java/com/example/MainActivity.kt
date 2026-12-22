@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import android.view.View
@@ -21,6 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -34,6 +36,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.background.GenerationNotifier
 import com.example.ui.screen.ChatScreen
 import com.example.ui.screen.SettingsScreen
 import com.example.ui.screen.SkillsScreen
@@ -44,6 +47,7 @@ import com.example.ui.viewmodel.ProvidersViewModel
 import com.example.ui.viewmodel.SettingsViewModel
 import com.example.ui.viewmodel.SkillsViewModel
 import com.example.util.LocaleHelper
+import kotlinx.coroutines.flow.MutableStateFlow
 
 object Routes {
     const val CHAT = "chat"
@@ -56,6 +60,8 @@ private val SoftGlideEasing = CubicBezierEasing(0.28f, 0.0f, 0.20f, 1.0f)
 private val SoftFadeEasing = CubicBezierEasing(0.32f, 0.0f, 0.28f, 1.0f)
 
 class MainActivity : ComponentActivity() {
+    private val pendingNotificationConversationId = MutableStateFlow<String?>(null)
+
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(newBase)
         LocaleHelper.createOverrideConfiguration(newBase)?.let { overrideConfig ->
@@ -63,8 +69,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureNotificationIntent(intent)
+    }
+
+    private fun captureNotificationIntent(intent: Intent?) {
+        val convId = intent?.getStringExtra(GenerationNotifier.EXTRA_CONVERSATION_ID)
+        if (!convId.isNullOrBlank()) {
+            pendingNotificationConversationId.value = convId
+            intent.removeExtra(GenerationNotifier.EXTRA_CONVERSATION_ID)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        captureNotificationIntent(intent)
         enableEdgeToEdge()
 
         val initialLanguage = LocaleHelper.getEffectiveLanguage(this)
@@ -108,8 +129,18 @@ class MainActivity : ComponentActivity() {
                 AetherChatTheme(themeMode = themeMode, isPersian = isPersian) {
                     val navController = rememberNavController()
                     val chatViewModel: ChatViewModel = viewModel(
-                        factory = ChatViewModel.factory(container.chatRepository)
+                        factory = ChatViewModel.factory(
+                            container.chatRepository,
+                            container.generationCoordinator
+                        )
                     )
+                    val notifConvId by pendingNotificationConversationId.collectAsStateWithLifecycle()
+                    LaunchedEffect(notifConvId) {
+                        val id = notifConvId ?: return@LaunchedEffect
+                        chatViewModel.openConversationFromNotification(id)
+                        navController.popBackStack(Routes.CHAT, inclusive = false)
+                        pendingNotificationConversationId.value = null
+                    }
                     val safeBack: () -> Unit = {
                         if (navController.currentBackStackEntry?.lifecycle?.currentState == Lifecycle.State.RESUMED) {
                             navController.popBackStack()

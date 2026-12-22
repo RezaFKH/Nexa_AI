@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
@@ -71,10 +72,19 @@ import com.example.R
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.VazirmatnFontFamily
 import com.example.util.BidiTextHelper
+import com.example.util.InChatSearchHelper
 import com.example.util.LatexMathFormatter
 import com.example.util.MathDisplayNode
 import kotlinx.coroutines.delay
 import java.util.Locale
+
+internal data class InChatSearchHighlight(
+    val query: String = "",
+    val background: Color = Color.Unspecified,
+    val foreground: Color = Color.Unspecified
+)
+
+internal val LocalInChatSearchHighlight = compositionLocalOf { InChatSearchHighlight() }
 
 internal enum class TableAlignment {
     DEFAULT,
@@ -112,10 +122,29 @@ fun MarkdownText(
     markdown: String,
     modifier: Modifier = Modifier,
     textColor: Color = MaterialTheme.colorScheme.onSurface,
-    selectable: Boolean = true
+    selectable: Boolean = true,
+    highlightQuery: String = "",
+    isActiveSearchMatch: Boolean = false
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
     val dominantRtl = remember(markdown) { BidiTextHelper.hasPersianScript(markdown) }
+    val highlightState = if (highlightQuery.isNotBlank()) {
+        InChatSearchHighlight(
+            query = highlightQuery,
+            background = if (isActiveSearchMatch) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.tertiaryContainer
+            },
+            foreground = if (isActiveSearchMatch) {
+                MaterialTheme.colorScheme.onPrimary
+            } else {
+                MaterialTheme.colorScheme.onTertiaryContainer
+            }
+        )
+    } else {
+        InChatSearchHighlight()
+    }
 
     val movableBlocks = remember {
         movableContentOf { renderedBlocks: List<MarkdownBlock>, isRtl: Boolean, color: Color ->
@@ -127,13 +156,15 @@ fun MarkdownText(
         }
     }
 
-    if (selectable) {
-        SelectionContainer(modifier = modifier) {
-            movableBlocks(blocks, dominantRtl, textColor)
-        }
-    } else {
-        Column(modifier = modifier) {
-            movableBlocks(blocks, dominantRtl, textColor)
+    CompositionLocalProvider(LocalInChatSearchHighlight provides highlightState) {
+        if (selectable) {
+            SelectionContainer(modifier = modifier) {
+                movableBlocks(blocks, dominantRtl, textColor)
+            }
+        } else {
+            Column(modifier = modifier) {
+                movableBlocks(blocks, dominantRtl, textColor)
+            }
         }
     }
 }
@@ -256,8 +287,21 @@ private fun CodeBlockCard(
                     )
                 }
             }
+            val searchHighlight = LocalInChatSearchHighlight.current
+            val highlightedCode = remember(code, searchHighlight) {
+                if (searchHighlight.query.isBlank()) {
+                    AnnotatedString(code)
+                } else {
+                    InChatSearchHelper.highlightAnnotatedString(
+                        source = AnnotatedString(code),
+                        rawQuery = searchHighlight.query,
+                        highlightBg = searchHighlight.background,
+                        highlightFg = searchHighlight.foreground
+                    )
+                }
+            }
             Text(
-                text = code,
+                text = highlightedCode,
                 style = MaterialTheme.typography.bodySmall.copy(
                     fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 12.5.sp,
@@ -955,8 +999,9 @@ internal fun BidiMarkdownParagraph(
     linkColor: Color = MaterialTheme.colorScheme.primary,
     modifier: Modifier = Modifier
 ) {
-    val annotated = remember(raw, isRtlLine, codeBg, codeFg, linkColor, style.fontSize) {
-        parseInlineMarkdown(
+    val searchHighlight = LocalInChatSearchHighlight.current
+    val annotated = remember(raw, isRtlLine, codeBg, codeFg, linkColor, style.fontSize, searchHighlight) {
+        val base = parseInlineMarkdown(
             text = raw,
             codeBg = codeBg,
             codeFg = codeFg,
@@ -968,6 +1013,16 @@ internal fun BidiMarkdownParagraph(
                 15.sp
             }
         )
+        if (searchHighlight.query.isBlank()) {
+            base
+        } else {
+            InChatSearchHelper.highlightAnnotatedString(
+                source = base,
+                rawQuery = searchHighlight.query,
+                highlightBg = searchHighlight.background,
+                highlightFg = searchHighlight.foreground
+            )
+        }
     }
     Text(
         text = annotated,

@@ -28,7 +28,10 @@ import com.example.ui.viewmodel.SettingsUiState
 import com.example.util.AttachmentHelper
 import com.example.util.BidiTextHelper
 import com.example.util.ContextWindowEstimator
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
 import com.example.util.DocumentPageParser
+import com.example.util.InChatSearchHelper
 import com.example.util.LatexMathFormatter
 import com.example.util.LocaleHelper
 import com.example.util.MathDisplayNode
@@ -618,4 +621,194 @@ class AetherChatUnitTest {
         val arr = arrayNodes[0] as MathDisplayNode.Matrix
         assertEquals(listOf(listOf("1", "2"), listOf("3", "4")), arr.rows)
     }
+
+    @Test
+    fun `in-chat search matches content, thoughts, attachments, and wraps navigation cleanly`() {
+        val msgs = listOf(
+            ChatMessage(
+                id = "m1",
+                conversationId = "c1",
+                role = MessageRole.USER,
+                content = "Compare Kotlin and Java for Android",
+                attachments = listOf(
+                    ChatAttachment(
+                        id = "a1",
+                        fileName = "kotlin_guide.pdf",
+                        mimeType = "application/pdf"
+                    )
+                )
+            ),
+            ChatMessage(
+                id = "m2",
+                conversationId = "c1",
+                role = MessageRole.ASSISTANT,
+                content = "این یک پاسخ فارسی است",
+                thinkingContent = "I should weigh Kotlin coroutines first."
+            ),
+            ChatMessage(
+                id = "m3",
+                conversationId = "c1",
+                role = MessageRole.ASSISTANT,
+                content = "نتیجه نهایی: kotlin سریع‌تر و خواناتر است"
+            )
+        )
+
+        val kotlinMatches = InChatSearchHelper.findMatches(msgs, "kotlin")
+        assertEquals(3, kotlinMatches.size)
+        assertTrue(kotlinMatches[0].matchedInContent && kotlinMatches[0].matchedInAttachmentName)
+        assertEquals(2, kotlinMatches[0].occurrenceCount)
+        assertFalse(kotlinMatches[1].matchedInContent)
+        assertTrue(kotlinMatches[1].matchedInThinking)
+        assertTrue(kotlinMatches[2].matchedInContent)
+
+        val persianMatches = InChatSearchHelper.findMatches(msgs, "فارسی")
+        assertEquals(1, persianMatches.size)
+        assertEquals("m2", persianMatches[0].messageId)
+        assertEquals(1, persianMatches[0].messageIndex)
+
+        assertTrue(InChatSearchHelper.findMatches(msgs, "   ").isEmpty())
+
+        assertEquals(2, InChatSearchHelper.wrapMatchIndex(0, -1, 3))
+        assertEquals(0, InChatSearchHelper.wrapMatchIndex(2, 1, 3))
+        assertEquals(-1, InChatSearchHelper.wrapMatchIndex(0, 1, 0))
+
+        val source = AnnotatedString("Hello Kotlin world, kotlin!")
+        val highlighted = InChatSearchHelper.highlightAnnotatedString(
+            source = source,
+            rawQuery = "kotlin",
+            highlightBg = Color.Yellow,
+            highlightFg = Color.Black
+        )
+        assertEquals(source.text, highlighted.text)
+        assertEquals(2, highlighted.spanStyles.size)
+        assertEquals(6, highlighted.spanStyles[0].start)
+        assertEquals(12, highlighted.spanStyles[0].end)
+        assertEquals(20, highlighted.spanStyles[1].start)
+        assertEquals(26, highlighted.spanStyles[1].end)
+    }
+
+    @Test
+    fun `sanitizePdfPageText cleans math garbage, ligatures, hyphen breaks, and preserves persian zwnj`() {
+        val messy = buildString {
+            append("\uFEFF\u00ADOptimi-\nzation of \uFB01lters and \uFB02ow\u0000\u0007\u000C")
+            append("متن می‌\u200Bشود خوانا\u00A0بماند      ستون دوم\n\n\n\n")
+            repeat(9) { idx ->
+                append("x$idx=\uE000\uE001\uFFFD ")
+            }
+        }
+        val cleaned = AttachmentHelper.sanitizePdfPageText(messy)
+
+        assertTrue(cleaned.contains("Optimization"))
+        assertTrue(cleaned.contains("filters"))
+        assertTrue(cleaned.contains("flow"))
+        assertFalse(cleaned.contains("\u0000"))
+        assertFalse(cleaned.contains("\u0007"))
+        assertFalse(cleaned.contains("\uFEFF"))
+        assertFalse(cleaned.contains("\u00AD"))
+        assertFalse(cleaned.contains("\u200B"))
+        assertFalse(cleaned.contains("\uE000"))
+        assertFalse(cleaned.contains("\uFFFD"))
+        // Persian ZWNJ preserved!
+        assertTrue(cleaned.contains("می\u200Cشود"))
+        // Excessive positioning spaces collapsed
+        assertFalse(cleaned.contains("      "))
+        assertFalse(cleaned.contains("\n\n\n"))
+        // PUA math garbage collapsed and single-line note appended when >= 8 placeholders
+        assertTrue(cleaned.contains("[?]"))
+        assertTrue(cleaned.contains("Some math symbols/formulas on this page could not be decoded cleanly"))
+    }
+
+    @Test
+    fun `gateway recognizes qwen4 and modern reasoning models and reserves output token headroom`() {
+        val gateway = LlmGateway(OkHttpClient())
+
+        assertTrue(gateway.inferThinking("qwen4-35b-a3b"))
+        assertTrue(gateway.inferThinking("qwen/qwen3-235b-a22b"))
+        assertTrue(gateway.inferThinking("z-ai/glm-4.5"))
+        assertTrue(gateway.inferThinking("moonshotai/kimi-k2-thinking"))
+        assertTrue(gateway.inferThinking("mistralai/magistral-medium"))
+        assertTrue(gateway.inferThinking("minimax/minimax-m2"))
+        assertTrue(gateway.inferThinking("deepseek/deepseek-r1"))
+        assertTrue(gateway.inferThinking("nousresearch/hermes-4"))
+        assertTrue(gateway.inferThinking("nvidia/nemotron-ultra"))
+        assertFalse(gateway.inferThinking("gpt-4o-mini"))
+
+        assertEquals(16_384, gateway.computeReservedOutputTokens(128_000))
+        assertEquals(8_000, gateway.computeReservedOutputTokens(32_000))
+        assertEquals(800, gateway.computeReservedOutputTokens(4_000))
+        assertEquals(0, gateway.computeReservedOutputTokens(1_024))
+
+        // Huge PDF into 64K window must leave 16,384 tokens reserved for thinking + final answer
+        val giantText = "Dense formula and table analysis line for model context test. ".repeat(4_000)
+        val giantAtt = ChatAttachment(
+            id = "pdf-huge",
+            fileName = "paper.pdf",
+            mimeType = "application/pdf",
+            extractedText = giantText
+        )
+        val userMsg = ChatMessage(
+            id = "u1",
+            conversationId = "c1",
+            role = MessageRole.USER,
+            content = "Explain the whole paper.",
+            attachments = listOf(giantAtt)
+        )
+        val fitted = gateway.fitToModelInputBudget(
+            maxInputTokens = 64_000,
+            systemPrompt = "Be clear.",
+            history = listOf(userMsg),
+            latestAttachments = listOf(giantAtt)
+        )
+        val fittedText = fitted.messages.single().attachments.single().extractedText!!
+        val usedTokens = ContextWindowEstimator.estimateTokens(fittedText) +
+            ContextWindowEstimator.estimateTokens(userMsg.content)
+        assertTrue(usedTokens <= 64_000 - 16_384)
+    }
+
+    @Test
+    fun `generation notifier formats preview snippets and computes stable distinct notification ids`() {
+        val snippet = com.example.background.GenerationNotifier.buildPreviewSnippet(
+            content = "## Summary\nSee [the paper](https://example.com/paper) with **key** findings and \$\$E = mc^2\$\$ plus `code_block`.",
+            errorMessage = null
+        )
+        assertFalse(snippet.contains("##"))
+        assertFalse(snippet.contains("**"))
+        assertFalse(snippet.contains("\$\$"))
+        assertFalse(snippet.contains("`"))
+        assertFalse(snippet.contains("https://example.com"))
+        assertTrue(snippet.contains("Summary See the paper with key findings"))
+
+        val longText = "word ".repeat(60)
+        val truncated = com.example.background.GenerationNotifier.buildPreviewSnippet(
+            content = longText,
+            errorMessage = null,
+            maxChars = 40
+        )
+        assertTrue(truncated.endsWith("…"))
+        assertTrue(truncated.length <= 41)
+
+        assertEquals(
+            "Provider timed out",
+            com.example.background.GenerationNotifier.buildPreviewSnippet(
+                content = "   ",
+                errorMessage = "  Provider timed out  "
+            )
+        )
+        assertEquals(
+            "",
+            com.example.background.GenerationNotifier.buildPreviewSnippet(
+                content = "",
+                errorMessage = null
+            )
+        )
+
+        val idA1 = com.example.background.GenerationNotifier.completionNotificationId("conv-alpha")
+        val idA2 = com.example.background.GenerationNotifier.completionNotificationId("conv-alpha")
+        val idB = com.example.background.GenerationNotifier.completionNotificationId("conv-beta")
+        assertEquals(idA1, idA2)
+        assertTrue(idA1 >= com.example.background.GenerationNotifier.NOTIFICATION_COMPLETE_BASE_ID)
+        assertTrue(idA1 != com.example.background.GenerationNotifier.NOTIFICATION_PROGRESS_ID)
+        assertTrue(idA1 != idB)
+    }
 }
+

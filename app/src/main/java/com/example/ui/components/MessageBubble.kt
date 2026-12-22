@@ -39,23 +39,31 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.School
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -68,7 +76,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -89,6 +100,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
@@ -100,6 +112,7 @@ import com.example.ui.theme.VazirmatnFontFamily
 import com.example.util.AttachmentHelper
 import com.example.util.BidiTextHelper
 import com.example.util.DocumentPageParser
+import com.example.util.InChatSearchHelper
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -108,7 +121,16 @@ fun MessageBubble(
     message: ChatMessage,
     isLastAssistant: Boolean,
     onRegenerate: () -> Unit,
+    onContinue: () -> Unit = {},
     onInspectAttachment: (ChatAttachment) -> Unit = {},
+    isGenerating: Boolean = false,
+    isEditing: Boolean = false,
+    hasMessagesAfter: Boolean = false,
+    onStartEdit: () -> Unit = {},
+    onCancelEdit: () -> Unit = {},
+    onConfirmEdit: (String) -> Unit = {},
+    highlightQuery: String = "",
+    isActiveSearchMatch: Boolean = false,
     shouldAnimateEnter: Boolean = true,
     modifier: Modifier = Modifier
 ) {
@@ -166,100 +188,200 @@ fun MessageBubble(
         modifier = modifier
     ) {
         if (isUser) {
+            val highlightBg = if (isActiveSearchMatch) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.tertiaryContainer
+            }
+            val highlightFg = if (isActiveSearchMatch) {
+                MaterialTheme.colorScheme.onPrimary
+            } else {
+                MaterialTheme.colorScheme.onTertiaryContainer
+            }
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 310.dp)
-                    .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 6.dp, bottomStart = 20.dp, bottomEnd = 20.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.primaryContainer,
-                                MaterialTheme.colorScheme.secondaryContainer
-                            )
+                AnimatedContent(
+                    targetState = isEditing,
+                    transitionSpec = {
+                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.98f, animationSpec = tween(180))) togetherWith
+                            fadeOut(tween(130))
+                    },
+                    label = "user_message_edit_toggle"
+                ) { editing ->
+                    if (editing) {
+                        InlineUserMessageEditor(
+                            initialText = message.content,
+                            canSubmitEmpty = message.attachments.isNotEmpty() || message.skillCommand.isNotBlank(),
+                            hasMessagesAfter = hasMessagesAfter,
+                            onCancel = onCancelEdit,
+                            onConfirm = onConfirmEdit
                         )
-                    )
-                    .border(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
-                        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 6.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
-                    )
-                    .padding(horizontal = 15.dp, vertical = 11.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (message.skillCommand.isNotBlank()) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoFixHigh,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = "/${message.skillCommand}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-                if (message.attachments.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        message.attachments.forEach { att ->
-                            SentAttachmentChip(
-                                attachment = att,
-                                onInspect = { onInspectAttachment(att) }
-                            )
-                        }
-                    }
-                }
-                if (message.content.isNotBlank()) {
-                    val dominantRtl = remember(message.content) {
-                        BidiTextHelper.hasPersianScript(message.content)
-                    }
-                    val lines = remember(message.content) { message.content.lines() }
-                    val linkColor = MaterialTheme.colorScheme.primary
-                    SelectionContainer {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            lines.forEach { rawLine ->
-                                val line = BidiTextHelper.normalizeHtmlArtifacts(rawLine)
-                                if (line.isBlank()) {
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                } else {
-                                    val isRtl = BidiTextHelper.isRtlLine(line, dominantRtl)
-                                    val hasPersian = BidiTextHelper.hasPersianScript(line)
-                                    val displayLine = BidiTextHelper.isolateLtrRuns(line, isRtl)
-                                    val annotatedLine = remember(displayLine, linkColor) {
-                                        buildUserLineAnnotatedString(displayLine, linkColor)
-                                    }
-                                    CompositionLocalProvider(
-                                        LocalLayoutDirection provides BidiTextHelper.layoutDirectionFor(isRtl)
+                    } else {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .widthIn(max = 310.dp)
+                                    .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 6.dp, bottomStart = 20.dp, bottomEnd = 20.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            colors = listOf(
+                                                MaterialTheme.colorScheme.primaryContainer,
+                                                MaterialTheme.colorScheme.secondaryContainer
+                                            )
+                                        )
+                                    )
+                                    .border(
+                                        width = if (isActiveSearchMatch) 2.dp else 1.dp,
+                                        color = if (isActiveSearchMatch) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                        },
+                                        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 6.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
+                                    )
+                                    .padding(horizontal = 15.dp, vertical = 11.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (message.skillCommand.isNotBlank()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
+                                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AutoFixHigh,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(13.dp)
+                                        )
                                         Text(
-                                            text = annotatedLine,
-                                            style = MaterialTheme.typography.bodyLarge.copy(
-                                                fontFamily = if (hasPersian || isRtl) {
-                                                    VazirmatnFontFamily
+                                            text = "/${message.skillCommand}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                if (message.attachments.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        message.attachments.forEach { att ->
+                                            SentAttachmentChip(
+                                                attachment = att,
+                                                onInspect = { onInspectAttachment(att) }
+                                            )
+                                        }
+                                    }
+                                }
+                                if (message.content.isNotBlank()) {
+                                    val dominantRtl = remember(message.content) {
+                                        BidiTextHelper.hasPersianScript(message.content)
+                                    }
+                                    val lines = remember(message.content) { message.content.lines() }
+                                    val linkColor = MaterialTheme.colorScheme.primary
+                                    SelectionContainer {
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            lines.forEach { rawLine ->
+                                                val line = BidiTextHelper.normalizeHtmlArtifacts(rawLine)
+                                                if (line.isBlank()) {
+                                                    Spacer(modifier = Modifier.height(2.dp))
                                                 } else {
-                                                    MaterialTheme.typography.bodyLarge.fontFamily
-                                                },
-                                                textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
-                                                textAlign = TextAlign.Start
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSurface
+                                                    val isRtl = BidiTextHelper.isRtlLine(line, dominantRtl)
+                                                    val hasPersian = BidiTextHelper.hasPersianScript(line)
+                                                    val displayLine = BidiTextHelper.isolateLtrRuns(line, isRtl)
+                                                    val annotatedLine = remember(
+                                                        displayLine,
+                                                        linkColor,
+                                                        highlightQuery,
+                                                        highlightBg,
+                                                        highlightFg
+                                                    ) {
+                                                        val base = buildUserLineAnnotatedString(displayLine, linkColor)
+                                                        if (highlightQuery.isBlank()) {
+                                                            base
+                                                        } else {
+                                                            InChatSearchHelper.highlightAnnotatedString(
+                                                                source = base,
+                                                                rawQuery = highlightQuery,
+                                                                highlightBg = highlightBg,
+                                                                highlightFg = highlightFg
+                                                            )
+                                                        }
+                                                    }
+                                                    CompositionLocalProvider(
+                                                        LocalLayoutDirection provides BidiTextHelper.layoutDirectionFor(isRtl)
+                                                    ) {
+                                                        Text(
+                                                            text = annotatedLine,
+                                                            style = MaterialTheme.typography.bodyLarge.copy(
+                                                                fontFamily = if (hasPersian || isRtl) {
+                                                                    VazirmatnFontFamily
+                                                                } else {
+                                                                    MaterialTheme.typography.bodyLarge.fontFamily
+                                                                },
+                                                                textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
+                                                                textAlign = TextAlign.Start
+                                                            ),
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(0.dp)
+                            ) {
+                                IconButton(
+                                    onClick = onStartEdit,
+                                    enabled = !isGenerating,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("edit_user_message_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = stringResource(R.string.edit_message_action),
+                                        modifier = Modifier.size(16.dp),
+                                        tint = if (!isGenerating) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                                        }
+                                    )
+                                }
+                                if (message.content.isNotBlank()) {
+                                    IconButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(message.content))
+                                            copiedMessage = true
+                                        },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("copy_user_message_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (copiedMessage) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                            contentDescription = stringResource(R.string.copy_action),
+                                            modifier = Modifier.size(16.dp),
+                                            tint = if (copiedMessage) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
                                         )
                                     }
                                 }
@@ -268,32 +390,25 @@ fun MessageBubble(
                     }
                 }
             }
-            if (message.content.isNotBlank()) {
-                IconButton(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(message.content))
-                        copiedMessage = true
-                    },
-                    modifier = Modifier.testTag("copy_user_message_button")
-                ) {
-                    Icon(
-                        imageVector = if (copiedMessage) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                        contentDescription = stringResource(R.string.copy_action),
-                        modifier = Modifier.size(16.dp),
-                        tint = if (copiedMessage) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                }
-            }
-        }
-    } else {
+        } else {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 4.dp),
+                .then(
+                    if (isActiveSearchMatch) {
+                        Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .border(
+                                width = 1.5.dp,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.72f),
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.14f))
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    } else {
+                        Modifier.padding(vertical = 4.dp)
+                    }
+                ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // Assistant Header Badge
@@ -409,7 +524,9 @@ fun MessageBubble(
             ) {
                 ThinkingAccordion(
                     thinkingText = message.thinkingContent,
-                    isThinkingStreaming = message.isThinkingStreaming
+                    isThinkingStreaming = message.isThinkingStreaming,
+                    highlightQuery = highlightQuery,
+                    isActiveSearchMatch = isActiveSearchMatch
                 )
             }
 
@@ -437,6 +554,8 @@ fun MessageBubble(
                     2 -> MarkdownText(
                         markdown = message.content,
                         selectable = !message.isStreaming,
+                        highlightQuery = highlightQuery,
+                        isActiveSearchMatch = isActiveSearchMatch,
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -460,26 +579,70 @@ fun MessageBubble(
                 exit = fadeOut(tween(180)) + shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow))
             ) {
                 message.errorMessage?.let { errorMsg ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.errorContainer)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    val canRecover = !message.isStreaming &&
+                        isLastAssistant &&
+                        (message.thinkingContent.isNotBlank() || message.content.isNotBlank())
+                    val isAnswerDirectly = message.content.isBlank() && message.thinkingContent.isNotBlank()
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ErrorOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = errorMsg,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.errorContainer)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = errorMsg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                        if (canRecover) {
+                            FilledTonalButton(
+                                onClick = onContinue,
+                                enabled = !isGenerating,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("continue_response_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isAnswerDirectly) {
+                                        Icons.Rounded.AutoAwesome
+                                    } else {
+                                        Icons.Rounded.PlayArrow
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text(
+                                    text = stringResource(
+                                        if (isAnswerDirectly) {
+                                            R.string.answer_directly_action
+                                        } else {
+                                            R.string.continue_response_action
+                                        }
+                                    ),
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -900,3 +1063,130 @@ private fun buildUserLineAnnotatedString(
         }
     }
 }
+
+@Composable
+private fun InlineUserMessageEditor(
+    initialText: String,
+    canSubmitEmpty: Boolean,
+    hasMessagesAfter: Boolean,
+    onCancel: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var draft by remember(initialText) { mutableStateOf(initialText) }
+    val focusRequester = remember { FocusRequester() }
+    val appIsRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val hasPersian = remember(draft) { BidiTextHelper.hasPersianScript(draft) }
+    val isRtlInput = remember(draft, appIsRtl) {
+        BidiTextHelper.isRtlLine(draft, fallbackRtl = appIsRtl)
+    }
+    val canSubmit = draft.trim().isNotEmpty() || canSubmitEmpty
+
+    LaunchedEffect(Unit) {
+        delay(60)
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .border(
+                width = 1.5.dp,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(18.dp)
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag("inline_edit_message_card"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.edit_message_title),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            if (draft.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.edit_message_hint),
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        textDirection = if (appIsRtl) TextDirection.Rtl else TextDirection.Ltr,
+                        textAlign = TextAlign.Start
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            CompositionLocalProvider(
+                LocalLayoutDirection provides BidiTextHelper.layoutDirectionFor(isRtlInput)
+            ) {
+                BasicTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontFamily = if (hasPersian) {
+                            VazirmatnFontFamily
+                        } else {
+                            MaterialTheme.typography.bodyLarge.fontFamily
+                        },
+                        textDirection = if (isRtlInput) TextDirection.Rtl else TextDirection.Ltr,
+                        textAlign = TextAlign.Start
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    maxLines = 8,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .testTag("inline_edit_message_input")
+                )
+            }
+        }
+
+        if (hasMessagesAfter) {
+            Text(
+                text = stringResource(R.string.edit_message_warning),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(
+                onClick = onCancel,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("cancel_edit_message_button")
+            ) {
+                Text(stringResource(R.string.cancel_action))
+            }
+            Button(
+                onClick = { onConfirm(draft) },
+                enabled = canSubmit,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("save_resend_message_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.size(6.dp))
+                Text(stringResource(R.string.save_and_resend_action))
+            }
+        }
+    }
+}
+

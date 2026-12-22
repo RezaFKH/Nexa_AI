@@ -1,24 +1,37 @@
 package com.example.ui.screen
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -53,6 +66,7 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
@@ -64,12 +78,16 @@ import androidx.compose.material3.PermanentNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -104,12 +122,14 @@ import com.example.data.model.MessageRole
 import com.example.ui.components.ChatComposer
 import com.example.ui.components.ChatDrawerContent
 import com.example.ui.components.DocumentViewerDialog
+import com.example.ui.components.InChatSearchBar
 import com.example.ui.components.MessageBubble
 import com.example.ui.components.ModelSwitcherSheet
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.viewmodel.ChatToast
 import com.example.ui.viewmodel.ChatUiState
 import com.example.ui.viewmodel.ChatViewModel
+import com.example.util.InChatSearchHelper
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -126,6 +146,8 @@ fun ChatScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var showModelSheet by remember { mutableStateOf(false) }
     var inspectedAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
+    val continuePromptText = stringResource(R.string.continue_prompt_text)
+    val answerDirectlyHint = stringResource(R.string.answer_directly_system_hint)
 
     val listFocusManager = LocalFocusManager.current
     val softwareKeyboard = LocalSoftwareKeyboardController.current
@@ -158,6 +180,29 @@ fun ChatScreen(
         pendingBackupIds = emptySet()
         if (uri != null && ids.isNotEmpty()) {
             viewModel.exportConversationsToUri(context, uri, ids)
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        // Continue gracefully whether granted or denied.
+    }
+
+    val maybeRequestNotificationPermission: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                scope.launch {
+                    if (viewModel.shouldPromptForNotifications()) {
+                        viewModel.markNotificationPrompted()
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+            }
         }
     }
 
@@ -277,10 +322,30 @@ fun ChatScreen(
                 onToggleThinkMode = viewModel::toggleThinkMode,
                 onToggleSearchGrounding = viewModel::toggleSearchGrounding,
                 onToggleResearchMode = viewModel::toggleResearchMode,
-                onSend = { viewModel.sendMessage() },
+                onSend = {
+                    maybeRequestNotificationPermission()
+                    viewModel.sendMessage()
+                },
                 onStop = viewModel::stopGeneration,
-                onRegenerate = viewModel::regenerateLastResponse,
-                onQuickPrompt = { prompt -> viewModel.sendMessage(prompt) },
+                onRegenerate = {
+                    maybeRequestNotificationPermission()
+                    viewModel.regenerateLastResponse()
+                },
+                onContinue = {
+                    maybeRequestNotificationPermission()
+                    viewModel.continueLastResponse(
+                        continuePrompt = continuePromptText,
+                        answerDirectlyHint = answerDirectlyHint
+                    )
+                },
+                onEditAndResend = { messageId, newContent ->
+                    maybeRequestNotificationPermission()
+                    viewModel.editAndResendMessage(messageId, newContent)
+                },
+                onQuickPrompt = { prompt ->
+                    maybeRequestNotificationPermission()
+                    viewModel.sendMessage(prompt)
+                },
                 onOpenProviders = { onOpenSettings(true) }
             )
         }
@@ -362,10 +427,72 @@ private fun ChatWorkspace(
     onSend: () -> Unit,
     onStop: () -> Unit,
     onRegenerate: () -> Unit,
+    onContinue: () -> Unit,
+    onEditAndResend: (String, String) -> Unit,
     onQuickPrompt: (String) -> Unit,
     onOpenProviders: () -> Unit
 ) {
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var searchVisible by remember(state.activeConversationId) { mutableStateOf(false) }
+    var inChatSearchQuery by remember(state.activeConversationId) { mutableStateOf("") }
+    var activeSearchMatchIndex by remember(state.activeConversationId) { mutableIntStateOf(0) }
+    var editingMessageId by remember(state.activeConversationId) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(state.isGenerating) {
+        if (state.isGenerating) {
+            editingMessageId = null
+        }
+    }
+
+    LaunchedEffect(state.messages.isEmpty()) {
+        if (state.messages.isEmpty()) {
+            searchVisible = false
+            inChatSearchQuery = ""
+            activeSearchMatchIndex = 0
+        }
+    }
+
+    val searchMatches = remember(state.messages, inChatSearchQuery) {
+        if (searchVisible && inChatSearchQuery.isNotBlank()) {
+            InChatSearchHelper.findMatches(state.messages, inChatSearchQuery)
+        } else {
+            emptyList()
+        }
+    }
+    val clampedMatchIndex = if (searchMatches.isEmpty()) {
+        -1
+    } else {
+        activeSearchMatchIndex.coerceIn(0, searchMatches.lastIndex)
+    }
+    val activeSearchMatch = if (clampedMatchIndex >= 0) searchMatches[clampedMatchIndex] else null
+
+    LaunchedEffect(inChatSearchQuery, searchVisible) {
+        // Default to the newest match when a user types a query
+        if (searchVisible && searchMatches.isNotEmpty()) {
+            activeSearchMatchIndex = searchMatches.lastIndex
+        } else {
+            activeSearchMatchIndex = 0
+        }
+    }
+
+    LaunchedEffect(activeSearchMatch?.messageId, searchVisible) {
+        val target = activeSearchMatch
+        if (searchVisible && target != null && target.messageIndex in state.messages.indices) {
+            listState.animateScrollToItem(target.messageIndex)
+        }
+    }
+
+    BackHandler(enabled = editingMessageId != null) {
+        editingMessageId = null
+    }
+    BackHandler(enabled = searchVisible && editingMessageId == null) {
+        searchVisible = false
+        inChatSearchQuery = ""
+        activeSearchMatchIndex = 0
+        onClearFocus()
+    }
+
     val seenMessageIds = remember(state.activeConversationId) {
         if (state.isGenerating && state.messages.size <= 2) {
             mutableSetOf()
@@ -376,6 +503,7 @@ private fun ChatWorkspace(
 
     val currentMessages by rememberUpdatedState(state.messages)
     var autoFollowBottom by remember(state.activeConversationId) { mutableStateOf(true) }
+    var isAutoScrolling by remember(state.activeConversationId) { mutableStateOf(false) }
 
     // Track whether the user has scrolled up away from the bottom edge
     LaunchedEffect(state.activeConversationId) {
@@ -384,36 +512,77 @@ private fun ChatWorkspace(
             .collect { (scrolling, canScrollForward) ->
                 if (!canScrollForward) {
                     autoFollowBottom = true
-                } else if (scrolling) {
+                } else if (scrolling && !isAutoScrolling) {
                     autoFollowBottom = false
                 }
             }
     }
 
     LaunchedEffect(state.activeConversationId, state.messages.size) {
-        if (state.messages.isNotEmpty() && !listState.isScrollInProgress) {
+        if (state.messages.isNotEmpty() && !listState.isScrollInProgress && !searchVisible) {
             autoFollowBottom = true
-            listState.animateScrollToItem(state.messages.lastIndex)
+            isAutoScrolling = true
+            try {
+                listState.animateScrollToItem(state.messages.lastIndex)
+                val info = listState.layoutInfo
+                val lastItem = info.visibleItemsInfo.lastOrNull { it.index == state.messages.lastIndex }
+                if (lastItem != null) {
+                    val viewportBottom = info.viewportEndOffset - info.afterContentPadding
+                    val overflow = (lastItem.offset + lastItem.size) - viewportBottom
+                    if (overflow > 0) {
+                        listState.scrollBy(overflow.toFloat())
+                    }
+                }
+            } finally {
+                isAutoScrolling = false
+            }
         }
     }
 
+    // Auto-follow strictly by real viewport overflow so collapsed thinking updates never trigger
+    // redundant scroll calls or LazyColumn item-animator resets.
     LaunchedEffect(state.activeConversationId, state.isGenerating) {
         if (!state.isGenerating) return@LaunchedEffect
         snapshotFlow {
-            val last = currentMessages.lastOrNull()
-            Triple(
-                currentMessages.size,
-                last?.content?.length ?: 0,
-                last?.thinkingContent?.length ?: 0
-            )
+            val info = listState.layoutInfo
+            val lastIdx = currentMessages.lastIndex
+            val lastItem = info.visibleItemsInfo.lastOrNull { it.index == lastIdx }
+            val viewportBottom = info.viewportEndOffset - info.afterContentPadding
+            val overflow = if (lastItem != null) {
+                (lastItem.offset + lastItem.size) - viewportBottom
+            } else if (lastIdx >= 0 && listState.canScrollForward) {
+                Int.MIN_VALUE
+            } else {
+                0
+            }
+            Triple(lastIdx, info.totalItemsCount, overflow)
         }
             .distinctUntilChanged()
-            .collect {
-                val lastIdx = currentMessages.lastIndex
-                if (lastIdx >= 0 && autoFollowBottom && !listState.isScrollInProgress) {
-                    listState.scrollToItem(lastIdx, 100_000)
+            .collect { (lastIdx, totalItems, overflow) ->
+                if (lastIdx < 0 || totalItems == 0 || !autoFollowBottom || searchVisible) return@collect
+                if (listState.isScrollInProgress && !isAutoScrolling) return@collect
+                if (overflow == Int.MIN_VALUE) {
+                    isAutoScrolling = true
+                    try {
+                        listState.scrollToItem(lastIdx)
+                    } finally {
+                        isAutoScrolling = false
+                    }
+                } else if (overflow > 0) {
+                    isAutoScrolling = true
+                    try {
+                        listState.scrollBy(overflow.toFloat())
+                    } finally {
+                        isAutoScrolling = false
+                    }
                 }
             }
+    }
+
+    val showScrollToBottom by remember {
+        derivedStateOf {
+            state.messages.isNotEmpty() && listState.canScrollForward
+        }
     }
 
     Scaffold(
@@ -421,19 +590,71 @@ private fun ChatWorkspace(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            ChatTopBar(
-                isExpanded = isExpanded,
-                providerName = state.selectedProvider?.name,
-                providerColor = state.selectedProvider?.providerType?.badgeColor,
-                modelName = state.selectedModel?.displayName,
-                thinkModeActive = state.thinkModeEnabled,
-                searchGroundingActive = state.searchGroundingEnabled && state.selectedModel != null,
-                researchModeEnabled = state.researchModeEnabled && state.selectedModel != null,
-                backendEnabled = state.backendEnabled,
-                onOpenDrawer = onOpenDrawer,
-                onOpenModelSheet = onOpenModelSheet,
-                onNewChat = onNewChat
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background.copy(alpha = 0.96f))
+            ) {
+                ChatTopBar(
+                    isExpanded = isExpanded,
+                    providerName = state.selectedProvider?.name,
+                    providerColor = state.selectedProvider?.providerType?.badgeColor,
+                    modelName = state.selectedModel?.displayName,
+                    thinkModeActive = state.thinkModeEnabled,
+                    searchGroundingActive = state.searchGroundingEnabled && state.selectedModel != null,
+                    researchModeEnabled = state.researchModeEnabled && state.selectedModel != null,
+                    backendEnabled = state.backendEnabled,
+                    canSearchMessages = state.messages.isNotEmpty(),
+                    searchActive = searchVisible,
+                    onOpenDrawer = onOpenDrawer,
+                    onOpenModelSheet = onOpenModelSheet,
+                    onToggleSearch = {
+                        if (searchVisible) {
+                            searchVisible = false
+                            inChatSearchQuery = ""
+                            activeSearchMatchIndex = 0
+                            onClearFocus()
+                        } else {
+                            searchVisible = true
+                        }
+                    },
+                    onNewChat = onNewChat
+                )
+                InChatSearchBar(
+                    visible = searchVisible,
+                    query = inChatSearchQuery,
+                    activeMatchIndex = clampedMatchIndex,
+                    matchCount = searchMatches.size,
+                    onQueryChange = { inChatSearchQuery = it },
+                    onPreviousMatch = {
+                        if (searchMatches.isNotEmpty()) {
+                            activeSearchMatchIndex = InChatSearchHelper.wrapMatchIndex(
+                                currentIndex = clampedMatchIndex,
+                                delta = -1,
+                                total = searchMatches.size
+                            )
+                        }
+                    },
+                    onNextMatch = {
+                        if (searchMatches.isNotEmpty()) {
+                            activeSearchMatchIndex = InChatSearchHelper.wrapMatchIndex(
+                                currentIndex = clampedMatchIndex,
+                                delta = 1,
+                                total = searchMatches.size
+                            )
+                        }
+                    },
+                    onClose = {
+                        searchVisible = false
+                        inChatSearchQuery = ""
+                        activeSearchMatchIndex = 0
+                        onClearFocus()
+                    },
+                    modifier = Modifier
+                        .widthIn(max = 820.dp)
+                        .align(Alignment.CenterHorizontally)
+                )
+            }
         },
         bottomBar = {
             Box(
@@ -522,34 +743,147 @@ private fun ChatWorkspace(
                         itemsIndexed(
                             items = state.messages,
                             key = { _, msg -> msg.id }
-                        ) { _, msg ->
+                        ) { index, msg ->
                             val shouldAnimate = remember(msg.id) { seenMessageIds.add(msg.id) }
-                            val itemModifier = if (msg.isStreaming) {
-                                Modifier.animateItem(
-                                    fadeInSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-                                    placementSpec = null,
-                                    fadeOutSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
-                                )
-                            } else {
-                                Modifier.animateItem(
-                                    fadeInSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                                    placementSpec = spring(
-                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    ),
-                                    fadeOutSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
-                                )
-                            }
                             MessageBubble(
                                 message = msg,
                                 isLastAssistant = msg.id == lastAssistantId,
                                 onRegenerate = onRegenerate,
+                                onContinue = onContinue,
                                 onInspectAttachment = onInspectAttachment,
-                                shouldAnimateEnter = shouldAnimate,
-                                modifier = itemModifier
+                                isGenerating = state.isGenerating,
+                                isEditing = editingMessageId == msg.id,
+                                hasMessagesAfter = index < state.messages.lastIndex,
+                                onStartEdit = {
+                                    if (!state.isGenerating) {
+                                        editingMessageId = msg.id
+                                    }
+                                },
+                                onCancelEdit = {
+                                    editingMessageId = null
+                                    onClearFocus()
+                                },
+                                onConfirmEdit = { newText ->
+                                    editingMessageId = null
+                                    onClearFocus()
+                                    onEditAndResend(msg.id, newText)
+                                },
+                                highlightQuery = if (searchVisible) inChatSearchQuery else "",
+                                isActiveSearchMatch = searchVisible && activeSearchMatch?.messageId == msg.id,
+                                shouldAnimateEnter = shouldAnimate
                             )
                         }
                     }
+                }
+            }
+
+            // Floating Scroll-to-Bottom Button
+            AnimatedVisibility(
+                visible = showScrollToBottom && editingMessageId == null,
+                enter = fadeIn(tween(180)) +
+                    scaleIn(initialScale = 0.8f, animationSpec = spring(stiffness = Spring.StiffnessMedium)) +
+                    slideInVertically(initialOffsetY = { it / 2 }),
+                exit = fadeOut(tween(150)) +
+                    scaleOut(targetScale = 0.8f, animationSpec = tween(150)) +
+                    slideOutVertically(targetOffsetY = { it / 2 }),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(horizontal = 18.dp, vertical = 12.dp)
+            ) {
+                ScrollToBottomButton(
+                    isStreaming = state.isGenerating,
+                    onClick = {
+                        autoFollowBottom = true
+                        val lastIdx = state.messages.lastIndex
+                        if (lastIdx >= 0) {
+                            scope.launch {
+                                isAutoScrolling = true
+                                try {
+                                    listState.animateScrollToItem(lastIdx)
+                                    val info = listState.layoutInfo
+                                    val lastItem = info.visibleItemsInfo.lastOrNull { it.index == lastIdx }
+                                    if (lastItem != null) {
+                                        val viewportBottom = info.viewportEndOffset - info.afterContentPadding
+                                        val extra = (lastItem.offset + lastItem.size) - viewportBottom
+                                        if (extra > 0) {
+                                            listState.animateScrollBy(extra.toFloat())
+                                        }
+                                    }
+                                } finally {
+                                    isAutoScrolling = false
+                                }
+                            }
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScrollToBottomButton(
+    isStreaming: Boolean,
+    onClick: () -> Unit
+) {
+    val pulseAlpha = if (isStreaming) {
+        val transition = rememberInfiniteTransition(label = "scroll_btn_pulse")
+        val anim by transition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(680, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "scroll_btn_alpha"
+        )
+        anim
+    } else {
+        0f
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.minimumInteractiveComponentSize()
+    ) {
+        Surface(
+            onClick = onClick,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 4.dp,
+            shadowElevation = 6.dp,
+            border = androidx.compose.foundation.BorderStroke(
+                width = 1.dp,
+                color = if (isStreaming) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.4f + 0.45f * pulseAlpha)
+                } else {
+                    MaterialTheme.colorScheme.outline
+                }
+            ),
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("scroll_to_bottom_button")
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = stringResource(R.string.scroll_to_bottom_desc),
+                    tint = if (isStreaming) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    modifier = Modifier.size(24.dp)
+                )
+                if (isStreaming) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(9.dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = pulseAlpha))
+                    )
                 }
             }
         }
@@ -566,16 +900,18 @@ private fun ChatTopBar(
     searchGroundingActive: Boolean,
     researchModeEnabled: Boolean,
     backendEnabled: Boolean,
+    canSearchMessages: Boolean,
+    searchActive: Boolean,
     onOpenDrawer: () -> Unit,
     onOpenModelSheet: () -> Unit,
+    onToggleSearch: () -> Unit,
     onNewChat: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.94f))
             .statusBarsPadding()
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .padding(horizontal = 8.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -671,15 +1007,37 @@ private fun ChatTopBar(
             )
         }
 
-        IconButton(
-            onClick = onNewChat,
-            modifier = Modifier.testTag("top_new_chat_button")
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.EditNote,
-                contentDescription = stringResource(R.string.nav_new_chat),
-                tint = MaterialTheme.colorScheme.onSurface
-            )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AnimatedVisibility(
+                visible = canSearchMessages,
+                enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.8f),
+                exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.8f)
+            ) {
+                IconButton(
+                    onClick = onToggleSearch,
+                    modifier = Modifier.testTag("in_chat_search_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = stringResource(R.string.in_chat_search_action),
+                        tint = if (searchActive) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                }
+            }
+            IconButton(
+                onClick = onNewChat,
+                modifier = Modifier.testTag("top_new_chat_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.EditNote,
+                    contentDescription = stringResource(R.string.nav_new_chat),
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
         }
     }
 }

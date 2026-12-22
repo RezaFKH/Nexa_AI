@@ -143,6 +143,20 @@ interface MessageDao {
     @Query("DELETE FROM messages WHERE id = :messageId")
     suspend fun deleteMessage(messageId: String)
 
+    @Query("DELETE FROM messages WHERE id IN (:messageIds)")
+    suspend fun deleteMessagesByIds(messageIds: List<String>)
+
+    @Transaction
+    suspend fun replaceMessageAndDeleteFollowing(
+        editedMessage: MessageEntity,
+        followingIdsToDelete: List<String>
+    ) {
+        if (followingIdsToDelete.isNotEmpty()) {
+            deleteMessagesByIds(followingIdsToDelete)
+        }
+        upsertMessage(editedMessage)
+    }
+
     @Query("DELETE FROM messages WHERE conversationId = :conversationId")
     suspend fun deleteMessagesForConversation(conversationId: String)
 }

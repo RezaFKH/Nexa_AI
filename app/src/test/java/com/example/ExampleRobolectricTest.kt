@@ -186,4 +186,167 @@ class ExampleRobolectricTest {
       )
     )
   }
+
+  @Test
+  fun `openAi sse parser handles errors, finish_reason, reasoning_details, split think tags, and json nulls`() {
+    val gateway = com.example.data.remote.LlmGateway(okhttp3.OkHttpClient())
+    val events = mutableListOf<com.example.data.remote.StreamEvent>()
+    var state = com.example.data.remote.OpenAiSseState()
+
+    // JSON null content/reasoning must not become literal "null"
+    state = gateway.parseOpenAiSse(
+      """{"choices":[{"delta":{"content":null,"reasoning_content":null},"finish_reason":null}]}""",
+      state
+    ) { events += it }
+    assertEquals(0, events.size)
+    assertEquals(null, state.finishReason)
+
+    // OpenRouter structured reasoning_details
+    state = gateway.parseOpenAiSse(
+      """{"choices":[{"delta":{"reasoning_details":[{"text":"Step 1: parse paper"},{"summary":"Checking formulas"}]}}]}""",
+      state
+    ) { events += it }
+    assertEquals(
+      listOf(
+        com.example.data.remote.StreamEvent.ThinkingDelta("Step 1: parse paper"),
+        com.example.data.remote.StreamEvent.ThinkingDelta("Checking formulas")
+      ),
+      events
+    )
+    events.clear()
+
+    // Split <think> and </think> tags across SSE chunks
+    state = gateway.parseOpenAiSse(
+      """{"choices":[{"delta":{"content":"Hi <thi"}}]}""",
+      state
+    ) { events += it }
+    state = gateway.parseOpenAiSse(
+      """{"choices":[{"delta":{"content":"nk>inner</th"}}]}""",
+      state
+    ) { events += it }
+    state = gateway.parseOpenAiSse(
+      """{"choices":[{"delta":{"content":"ink>answer"},"finish_reason":"length"}]}""",
+      state
+    ) { events += it }
+
+    val combinedThinking = events.filterIsInstance<com.example.data.remote.StreamEvent.ThinkingDelta>()
+      .joinToString("") { it.text }
+    val combinedContent = events.filterIsInstance<com.example.data.remote.StreamEvent.ContentDelta>()
+      .joinToString("") { it.text }
+    assertEquals("inner", combinedThinking)
+    assertEquals("Hi answer", combinedContent)
+    assertEquals("length", state.finishReason)
+    events.clear()
+
+    // Mid-stream provider error object
+    state = gateway.parseOpenAiSse(
+      """{"error":{"message":"Provider timeout","code":"524"}}""",
+      state
+    ) { events += it }
+    val err = events.single() as com.example.data.remote.StreamEvent.Error
+    assertEquals("Provider timeout (code: 524)", err.message)
+    assertEquals("error", state.finishReason)
+  }
+
+  @Test
+  fun `gemini and anthropic sse parsers surface errors, block reasons, and max token stops`() {
+    val gateway = com.example.data.remote.LlmGateway(okhttp3.OkHttpClient())
+    val events = mutableListOf<com.example.data.remote.StreamEvent>()
+
+    val geminiBlocked = gateway.parseGeminiSse(
+      """{"promptFeedback":{"blockReason":"SAFETY"}}"""
+    ) { events += it }
+    assertEquals("SAFETY", geminiBlocked)
+    assertEquals(1, events.filterIsInstance<com.example.data.remote.StreamEvent.Error>().size)
+    events.clear()
+
+    val geminiMax = gateway.parseGeminiSse(
+      """{"candidates":[{"content":{"parts":[{"text":"partial"}]},"finishReason":"MAX_TOKENS"}]}"""
+    ) { events += it }
+    assertEquals("MAX_TOKENS", geminiMax)
+    assertEquals(com.example.data.remote.StreamEvent.ContentDelta("partial"), events.single())
+    events.clear()
+
+    val anthropicStop = gateway.parseAnthropicSse(
+      """{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"""
+    ) { events += it }
+    assertEquals("max_tokens", anthropicStop)
+
+    val anthropicErr = gateway.parseAnthropicSse(
+      """{"type":"error","error":{"message":"Overloaded"}}"""
+    ) { events += it }
+    assertEquals("error", anthropicErr)
+    assertEquals(
+      com.example.data.remote.StreamEvent.Error("Overloaded"),
+      events.single()
+    )
+  }
+
+  @Test
+  fun `generation notifier creates silent progress and high-priority completion channels with stop action`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.background.GenerationNotifier.ensureChannels(context)
+
+    val nm = context.getSystemService(android.app.NotificationManager::class.java)
+    val progressChannel = nm.getNotificationChannel(
+      com.example.background.GenerationNotifier.CHANNEL_PROGRESS_ID
+    )
+    val completeChannel = nm.getNotificationChannel(
+      com.example.background.GenerationNotifier.CHANNEL_COMPLETE_ID
+    )
+    assertEquals(android.app.NotificationManager.IMPORTANCE_LOW, progressChannel.importance)
+    assertEquals(android.app.NotificationManager.IMPORTANCE_HIGH, completeChannel.importance)
+
+    val progressNotif = com.example.background.GenerationNotifier.buildProgressNotification(
+      context = context,
+      conversationId = "conv-123",
+      modelName = "Qwen4-35B",
+      phase = com.example.background.GenerationPhase.THINKING
+    )
+    assertEquals(1, progressNotif.actions?.size)
+    assertEquals(
+      context.getString(R.string.stop_generation),
+      progressNotif.actions?.get(0)?.title?.toString()
+    )
+  }
+
+  @Test
+  fun `generation coordinator resolves phases cleanly`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val db = Room.inMemoryDatabaseBuilder(context, AetherDatabase::class.java)
+      .allowMainThreadQueries()
+      .build()
+    try {
+      val repo = com.example.data.repository.ChatRepository(
+        providerDao = db.providerDao(),
+        conversationDao = db.conversationDao(),
+        messageDao = db.messageDao(),
+        skillDao = db.skillDao(),
+        preferencesStore = com.example.data.local.PreferencesStore(context),
+        llmGateway = com.example.data.remote.LlmGateway(okhttp3.OkHttpClient()),
+        academicResearchClient = com.example.data.remote.AcademicResearchClient(okhttp3.OkHttpClient()),
+        backendApiClient = com.example.data.remote.BackendApiClient(okhttp3.OkHttpClient()),
+        moshi = com.squareup.moshi.Moshi.Builder()
+          .addLast(com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory())
+          .build(),
+        webSearchClient = com.example.data.remote.WebSearchClient(okhttp3.OkHttpClient())
+      )
+      val coordinator = com.example.background.GenerationCoordinator(context, repo)
+      assertEquals(
+        com.example.background.GenerationPhase.SEARCHING,
+        coordinator.resolvePhase(searching = true, thinking = true)
+      )
+      assertEquals(
+        com.example.background.GenerationPhase.THINKING,
+        coordinator.resolvePhase(searching = false, thinking = true)
+      )
+      assertEquals(
+        com.example.background.GenerationPhase.ANSWERING,
+        coordinator.resolvePhase(searching = false, thinking = false)
+      )
+    } finally {
+      db.close()
+    }
+  }
 }
+

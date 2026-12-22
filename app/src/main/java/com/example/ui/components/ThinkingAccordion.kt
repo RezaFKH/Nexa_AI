@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material3.Icon
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,9 +58,20 @@ import com.example.util.BidiTextHelper
 fun ThinkingAccordion(
     thinkingText: String,
     isThinkingStreaming: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    highlightQuery: String = "",
+    isActiveSearchMatch: Boolean = false
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
+    val hasThinkingMatch = remember(thinkingText, highlightQuery) {
+        highlightQuery.isNotBlank() && thinkingText.contains(highlightQuery.trim(), ignoreCase = true)
+    }
+
+    LaunchedEffect(hasThinkingMatch, isActiveSearchMatch) {
+        if (hasThinkingMatch && isActiveSearchMatch) {
+            expanded = true
+        }
+    }
 
     val pulseTransition = rememberInfiniteTransition(label = "think_pulse")
     val pulseAlpha by pulseTransition.animateFloat(
@@ -125,6 +137,17 @@ fun ThinkingAccordion(
                     ),
                     color = tertiary
                 )
+                if (hasThinkingMatch) {
+                    Text(
+                        text = stringResource(R.string.search_match_in_thoughts),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.primary)
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
             }
             Icon(
                 imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -145,20 +168,39 @@ fun ThinkingAccordion(
         ) {
             val dominantRtl = remember(thinkingText) { BidiTextHelper.hasPersianScript(thinkingText) }
             val lines = remember(thinkingText) { thinkingText.lines() }
-            SelectionContainer {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 14.dp, end = 14.dp, bottom = 12.dp)
-                ) {
-                    MarkdownLinesColumn(
-                        lines = lines,
-                        dominantRtl = dominantRtl,
-                        textColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        baseBodyStyle = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = if (dominantRtl) VazirmatnFontFamily else MaterialTheme.typography.bodySmall.fontFamily
+            val highlightState = if (highlightQuery.isNotBlank()) {
+                InChatSearchHighlight(
+                    query = highlightQuery,
+                    background = if (isActiveSearchMatch) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    },
+                    foreground = if (isActiveSearchMatch) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onTertiaryContainer
+                    }
+                )
+            } else {
+                InChatSearchHighlight()
+            }
+            CompositionLocalProvider(LocalInChatSearchHighlight provides highlightState) {
+                SelectionContainer {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, bottom = 12.dp)
+                    ) {
+                        MarkdownLinesColumn(
+                            lines = lines,
+                            dominantRtl = dominantRtl,
+                            textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            baseBodyStyle = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = if (dominantRtl) VazirmatnFontFamily else MaterialTheme.typography.bodySmall.fontFamily
+                            )
                         )
-                    )
+                    }
                 }
             }
         }

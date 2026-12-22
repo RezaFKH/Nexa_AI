@@ -266,11 +266,20 @@ class BackendApiClient(private val okHttpClient: OkHttpClient) {
             .post(payload.toString().toRequestBody(jsonMedia))
             .build()
 
-        val call = okHttpClient.newCall(req)
+        val streamingClient = okHttpClient.newBuilder()
+            .connectTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(600, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(300, java.util.concurrent.TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+        val call = streamingClient.newCall(req)
         try {
             call.execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    trySend(StreamEvent.Error("Backend HTTP ${resp.code}"))
+                    val errBody = resp.body?.string().orEmpty()
+                    val msg = runCatching { JSONObject(errBody).optString("error").ifBlank { null } }
+                        .getOrNull() ?: "Backend HTTP ${resp.code}"
+                    trySend(StreamEvent.Error(msg))
                     close()
                     return@callbackFlow
                 }
@@ -280,6 +289,9 @@ class BackendApiClient(private val okHttpClient: OkHttpClient) {
                     return@callbackFlow
                 }
                 var currentEvent = "delta"
+                var receivedContent = false
+                var receivedThinking = false
+                var receivedError = false
                 while (!source.exhausted()) {
                     val line = source.readUtf8Line() ?: break
                     if (line.startsWith("event:")) {
@@ -289,12 +301,18 @@ class BackendApiClient(private val okHttpClient: OkHttpClient) {
                         val obj = runCatching { JSONObject(dataStr) }.getOrNull() ?: continue
                         when (currentEvent) {
                             "thinking" -> {
-                                val delta = obj.optString("delta", "")
-                                if (delta.isNotEmpty()) trySend(StreamEvent.ThinkingDelta(delta))
+                                val delta = if (obj.isNull("delta")) "" else obj.optString("delta", "")
+                                if (delta.isNotEmpty()) {
+                                    receivedThinking = true
+                                    trySend(StreamEvent.ThinkingDelta(delta))
+                                }
                             }
                             "delta" -> {
-                                val delta = obj.optString("delta", "")
-                                if (delta.isNotEmpty()) trySend(StreamEvent.ContentDelta(delta))
+                                val delta = if (obj.isNull("delta")) "" else obj.optString("delta", "")
+                                if (delta.isNotEmpty()) {
+                                    receivedContent = true
+                                    trySend(StreamEvent.ContentDelta(delta))
+                                }
                             }
                             "grounding" -> {
                                 val arr = obj.optJSONArray("sources") ?: JSONArray()
@@ -306,19 +324,40 @@ class BackendApiClient(private val okHttpClient: OkHttpClient) {
                                 if (sources.isNotEmpty()) trySend(StreamEvent.GroundingSources(sources))
                             }
                             "error" -> {
-                                trySend(StreamEvent.Error(obj.optString("error", "Backend stream error")))
+                                receivedError = true
+                                val err = if (obj.isNull("error")) "Backend stream error" else obj.optString("error", "Backend stream error")
+                                trySend(StreamEvent.Error(err.ifBlank { "Backend stream error" }))
                             }
                             "done" -> {
+                                if (receivedThinking && !receivedContent && !receivedError) {
+                                    receivedError = true
+                                    trySend(
+                                        StreamEvent.Error(
+                                            "Model stopped after reasoning without generating a final answer (possible output length or time limit). Try regenerating without Think mode or ask it to answer directly."
+                                        )
+                                    )
+                                }
                                 trySend(StreamEvent.Completed)
                             }
                         }
                     }
                 }
+                if (receivedThinking && !receivedContent && !receivedError) {
+                    trySend(
+                        StreamEvent.Error(
+                            "Stream ended during reasoning before a final answer was produced (possible output length or server timeout). Try answering without Think mode or tap Continue."
+                        )
+                    )
+                }
                 trySend(StreamEvent.Completed)
             }
         } catch (e: Exception) {
             if (!call.isCanceled()) {
-                trySend(StreamEvent.Error(e.message ?: "Backend streaming failed"))
+                val msg = when (e) {
+                    is java.net.SocketTimeoutException -> "Connection timed out waiting for the model to respond. Large documents can take longer on reasoning models."
+                    else -> e.message ?: "Backend streaming failed"
+                }
+                trySend(StreamEvent.Error(msg))
             }
         } finally {
             close()
