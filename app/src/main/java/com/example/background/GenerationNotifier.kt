@@ -126,9 +126,19 @@ object GenerationNotifier {
         phase: GenerationPhase
     ) {
         if (!canPostNotifications(context)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
         val notification = buildProgressNotification(context, conversationId, modelName, phase)
-        runCatching {
+        try {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_PROGRESS_ID, notification)
+        } catch (_: SecurityException) {
+            // Permission revoked between check and notify.
         }
     }
 
@@ -140,6 +150,14 @@ object GenerationNotifier {
         errorMessage: String?
     ) {
         if (!canPostNotifications(context)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
         ensureChannels(context)
 
         val safeModel = modelName.ifBlank { context.getString(R.string.assistant_fallback) }
@@ -169,8 +187,10 @@ object GenerationNotifier {
             .setContentIntent(openIntent)
             .build()
 
-        runCatching {
+        try {
             NotificationManagerCompat.from(context).notify(notifId, notification)
+        } catch (_: SecurityException) {
+            // Permission revoked between check and notify.
         }
     }
 
