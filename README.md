@@ -48,6 +48,7 @@ Keep API keys private and only add keys for services you trust. NexaAI does not 
 - [Latest APK](https://github.com/RezaFKH/Nexa_AI/releases/latest)
 - [All releases](https://github.com/RezaFKH/Nexa_AI/releases)
 - [Source code](https://github.com/RezaFKH/Nexa_AI)
+- [Telegram channel · t.me/Dev_Cop_Dev](http://t.me/Dev_Cop_Dev)
 
 ## Support development
 
@@ -62,10 +63,10 @@ If NexaAI has been useful to you, please support its maintenance and development
 <a id="fa"></a>
 <div dir="rtl" align="right">
 
-<p align="center"><img src="docs/assets/nexaai-logo.png" width="112" alt="لوگوی NexaAI" /></p>
+<p align="center"><img src="docs/assets/nexaai-wordmark.png" width="360" alt="نشان نوشتاری NexaAI" /></p>
 
 <h1 dir="rtl" align="right"><bdi dir="ltr">NexaAI</bdi></h1>
-<p dir="rtl" align="right"><bdi dir="ltr">NexaAI</bdi> یک فضای گفت‌وگوی هوش مصنوعی برای <bdi dir="ltr">Android</bdi> است که از چندین سرویس‌دهنده و کلید <bdi dir="ltr">API</bdi> شخصی پشتیبانی می‌کند.</p>
+<p dir="rtl" align="right"><bdi dir="ltr">NexaAI</bdi> یک کلاینت گفت‌وگوی هوش مصنوعی برای <bdi dir="ltr">Android</bdi> است که از چندین سرویس‌دهنده و کلید <bdi dir="ltr">API</bdi> شخصی پشتیبانی می‌کند.</p>
 
 <h2 dir="rtl" align="right">شروع سریع</h2>
 <ol dir="rtl" align="right">
@@ -91,6 +92,7 @@ If NexaAI has been useful to you, please support its maintenance and development
   <li dir="rtl" align="right"><a href="https://github.com/RezaFKH/Nexa_AI/releases/latest">آخرین انتشار</a></li>
   <li dir="rtl" align="right"><a href="https://github.com/RezaFKH/Nexa_AI/releases">همهٔ انتشارها</a></li>
   <li dir="rtl" align="right"><a href="https://github.com/RezaFKH/Nexa_AI">کد منبع</a></li>
+  <li dir="rtl" align="right"><a href="http://t.me/Dev_Cop_Dev">کانال تلگرام (<bdi dir="ltr">t.me/Dev_Cop_Dev</bdi>)</a></li>
 </ul>
 
 <h2 dir="rtl" align="right">حمایت از توسعه</h2>
