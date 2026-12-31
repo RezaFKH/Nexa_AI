@@ -212,6 +212,24 @@ fun ChatScreen(
         // Continue gracefully whether granted or denied.
     }
 
+    var termuxPermissionResultNonce by remember { mutableStateOf(0) }
+    var termuxPermissionDenied by remember { mutableStateOf(false) }
+
+    val termuxPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val actuallyGranted = granted || TermuxBridge.hasRunCommandPermission(context)
+        termuxPermissionDenied = !actuallyGranted
+        termuxPermissionResultNonce++
+        if (!actuallyGranted) {
+            android.widget.Toast.makeText(
+                context,
+                context.getString(R.string.termux_perm_blocked_toast),
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
     val maybeRequestNotificationPermission: () -> Unit = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -442,6 +460,12 @@ fun ChatScreen(
             initiallyConnected = state.termuxConnected,
             onWorkDirChange = viewModel::setTermuxWorkDir,
             onConnectionChanged = viewModel::setTermuxConnected,
+            onRequestPermission = {
+                termuxPermissionDenied = false
+                termuxPermissionLauncher.launch(TermuxBridge.PERMISSION_RUN_COMMAND)
+            },
+            permissionResultNonce = termuxPermissionResultNonce,
+            permissionDenied = termuxPermissionDenied,
             onEnableAndClose = {
                 viewModel.setTermuxConnected(true)
                 viewModel.setTermuxMode(true)

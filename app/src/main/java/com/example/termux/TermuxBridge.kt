@@ -5,17 +5,20 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 data class TermuxEnvironmentStatus(
     val isInstalled: Boolean,
-    val hasPermission: Boolean
+    val hasPermission: Boolean,
+    val isPermissionDeclared: Boolean = true
 ) {
     val isReadyForCommands: Boolean
         get() = isInstalled && hasPermission
@@ -64,8 +67,13 @@ object TermuxBridge {
 
     fun checkStatus(context: Context): TermuxEnvironmentStatus {
         val installed = isTermuxInstalled(context)
-        val granted = hasRunCommandPermission(context)
-        return TermuxEnvironmentStatus(isInstalled = installed, hasPermission = granted)
+        val declared = installed && isRunCommandPermissionDeclared(context)
+        val granted = installed && hasRunCommandPermission(context)
+        return TermuxEnvironmentStatus(
+            isInstalled = installed,
+            hasPermission = granted,
+            isPermissionDeclared = declared
+        )
     }
 
     fun isTermuxInstalled(context: Context): Boolean {
@@ -87,11 +95,61 @@ object TermuxBridge {
         }
     }
 
+    fun isRunCommandPermissionDeclared(context: Context): Boolean {
+        return try {
+            val info = context.packageManager.getPermissionInfo(PERMISSION_RUN_COMMAND, 0)
+            info.packageName == TERMUX_PACKAGE
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun hasRunCommandPermission(context: Context): Boolean {
         return ContextCompat.checkSelfPermission(
             context,
             PERMISSION_RUN_COMMAND
         ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun adbGrantCommand(packageName: String): String {
+        return "adb shell pm grant $packageName $PERMISSION_RUN_COMMAND"
+    }
+
+    fun isXiaomiFamilyDevice(
+        manufacturer: String = Build.MANUFACTURER.orEmpty(),
+        brand: String = Build.BRAND.orEmpty()
+    ): Boolean {
+        val combined = "$manufacturer $brand".lowercase(Locale.ROOT)
+        return combined.contains("xiaomi") ||
+            combined.contains("poco") ||
+            combined.contains("redmi")
+    }
+
+    fun openAppPermissionSettings(
+        context: Context,
+        targetPackage: String = context.packageName
+    ): Boolean {
+        val appDetailsIntent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            "package:$targetPackage".toUri()
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val launched = runCatching {
+            context.startActivity(appDetailsIntent)
+            true
+        }.getOrDefault(false)
+        if (launched) return true
+
+        val fallback = Intent(Settings.ACTION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(fallback)
+            true
+        }.getOrDefault(false)
     }
 
     fun openTermux(context: Context): Boolean {

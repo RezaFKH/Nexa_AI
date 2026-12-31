@@ -231,6 +231,16 @@
     <string name="termux_step_perm_title">2. Grant command permission</string>
     <string name="termux_step_perm_done">NexaAI is allowed to invoke Termux.</string>
     <string name="termux_step_perm_action">Allow</string>
+    <string name="termux_step_perm_missing_decl">Your installed Termux build does not declare the RUN_COMMAND permission. Install Termux from GitHub Releases or F-Droid, then reinstall NexaAI.</string>
+    <string name="termux_perm_blocked_toast">Permission popup was blocked by Android. Open App Info to grant Run commands in Termux.</string>
+    <string name="termux_perm_manual_toggle">Prompt didn\'t open? Grant manually</string>
+    <string name="termux_perm_manual_desc">Some Android 13+/14+ and HyperOS/MIUI phones hide the popup for Termux\'s custom permission. Open App Info → Permissions → Additional permissions → \"Run commands in Termux environment\" → Allow.</string>
+    <string name="termux_perm_xiaomi_hint">Poco / Xiaomi (HyperOS/MIUI): Also open Termux Info → Other permissions → allow \"Display pop-up windows while running in the background\", and set Battery saver to \"No restrictions\".</string>
+    <string name="termux_open_app_info_action">App Info</string>
+    <string name="termux_open_termux_info_action">Termux Info</string>
+    <string name="termux_perm_adb_toggle">Still hidden? Use ADB command</string>
+    <string name="termux_perm_adb_desc">If App Info does not list the toggle (or NexaAI was installed before Termux), run this once via ADB or reinstall NexaAI after installing Termux:</string>
+    <string name="termux_adb_copied">ADB command copied!</string>
     <string name="termux_step_props_title">3. Enable external commands in Termux</string>
     <string name="termux_step_props_desc">Copy this one-line setup command, paste it in Termux, and press Enter once.</string>
     <string name="termux_copy_setup_action">Copy setup command</string>

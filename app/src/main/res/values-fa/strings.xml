@@ -231,6 +231,16 @@
     <string name="termux_step_perm_title">۲. اعطای مجوز اجرا</string>
     <string name="termux_step_perm_done">NexaAI مجوز اجرای دستور در Termux را دارد.</string>
     <string name="termux_step_perm_action">اجازه دادن</string>
+    <string name="termux_step_perm_missing_decl">نسخه نصب‌شده Termux مجوز RUN_COMMAND را ندارد. Termux را از GitHub یا F-Droid نصب کنید و سپس NexaAI را دوباره نصب کنید.</string>
+    <string name="termux_perm_blocked_toast">اندروید پنجره مجوز را نمایش نداد. از اطلاعات برنامه مجوز اجرای دستورات Termux را فعال کنید.</string>
+    <string name="termux_perm_manual_toggle">پنجره باز نشد؟ فعال‌سازی دستی</string>
+    <string name="termux_perm_manual_desc">بعضی گوشی‌های اندروید ۱۳/۱۴ و HyperOS/MIUI پنجره مجوز سفارشی Termux را مسدود می‌کنند. وارد اطلاعات برنامه ← مجوزها ← مجوزهای اضافی ← «اجرای دستورات در محیط Termux» ← اجازه دادن شوید.</string>
+    <string name="termux_perm_xiaomi_hint">پوکو / شیائومی (HyperOS/MIUI): همچنین در «اطلاعات Termux» ← سایر مجوزها ← «نمایش پنجره بازشو هنگام اجرا در پس‌زمینه» را مجاز کنید و بهینه‌سازی باتری را روی «بدون محدودیت» بگذارید.</string>
+    <string name="termux_open_app_info_action">اطلاعات برنامه</string>
+    <string name="termux_open_termux_info_action">اطلاعات Termux</string>
+    <string name="termux_perm_adb_toggle">هنوز نمایش داده نمی‌شود؟ دستور ADB</string>
+    <string name="termux_perm_adb_desc">اگر این گزینه در اطلاعات برنامه نیست (یا NexaAI قبل از Termux نصب شده)، این دستور را یک بار با ADB اجرا کنید یا NexaAI را بعد از Termux دوباره نصب کنید:</string>
+    <string name="termux_adb_copied">دستور ADB کپی شد!</string>
     <string name="termux_step_props_title">۳. فعال‌سازی دستورات خارجی در Termux</string>
     <string name="termux_step_props_desc">این دستور یک‌خطی را کپی کنید، داخل Termux بچسبانید و یک بار Enter بزنید.</string>
     <string name="termux_copy_setup_action">کپی دستور راه‌اندازی</string>

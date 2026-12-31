@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -53,6 +54,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,6 +84,8 @@ import com.example.termux.TermuxBridge
 import com.example.termux.TermuxCommandResult
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -90,38 +94,108 @@ fun TermuxConnectionCard(
     onWorkDirChange: (String) -> Unit,
     onStatusChanged: ((ready: Boolean) -> Unit)? = null,
     onConnectionChanged: ((connected: Boolean) -> Unit)? = null,
+    onRequestPermission: (() -> Unit)? = null,
+    permissionResultNonce: Int = 0,
+    permissionDenied: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val isXiaomiDevice = remember { TermuxBridge.isXiaomiFamilyDevice() }
+    val adbCommand = remember(context.packageName) { TermuxBridge.adbGrantCommand(context.packageName) }
 
     var status by remember { mutableStateOf(TermuxBridge.checkStatus(context)) }
     var isTesting by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<TermuxCommandResult?>(null) }
     var localWorkDir by remember { mutableStateOf(workDir) }
+    var showManualPermHelp by remember { mutableStateOf(false) }
+    var showAdbHelp by remember { mutableStateOf(false) }
+    var silentPermCheckJob by remember { mutableStateOf<Job?>(null) }
 
     val refreshStatus: () -> Unit = {
         val next = TermuxBridge.checkStatus(context)
         status = next
+        if (next.hasPermission) {
+            showManualPermHelp = false
+            showAdbHelp = false
+            silentPermCheckJob?.cancel()
+            silentPermCheckJob = null
+        }
         onStatusChanged?.invoke(next.isReadyForCommands)
+    }
+
+    LaunchedEffect(permissionResultNonce) {
+        if (permissionResultNonce > 0) {
+            silentPermCheckJob?.cancel()
+            silentPermCheckJob = null
+            refreshStatus()
+            if (!TermuxBridge.hasRunCommandPermission(context) && permissionDenied) {
+                showManualPermHelp = true
+            }
+        }
     }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                refreshStatus()
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    // System permission dialog or Settings took foreground; don't trigger silent-block hint.
+                    silentPermCheckJob?.cancel()
+                    silentPermCheckJob = null
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    refreshStatus()
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            silentPermCheckJob?.cancel()
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
-    val permLauncher = rememberLauncherForActivityResult(
+    val localPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { _ ->
+    ) { granted ->
+        silentPermCheckJob?.cancel()
+        silentPermCheckJob = null
         refreshStatus()
+        if (!granted && !TermuxBridge.hasRunCommandPermission(context)) {
+            showManualPermHelp = true
+            Toast.makeText(
+                context,
+                context.getString(R.string.termux_perm_blocked_toast),
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    val requestTermuxPermission: () -> Unit = {
+        silentPermCheckJob?.cancel()
+        silentPermCheckJob = scope.launch {
+            // If MIUI/HyperOS silently ignores the permission request without pausing the Activity
+            // or firing the callback, reveal manual App Info instructions automatically.
+            delay(1_200L)
+            val current = TermuxBridge.checkStatus(context)
+            status = current
+            if (!current.hasPermission) {
+                showManualPermHelp = true
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.termux_perm_blocked_toast),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+        if (onRequestPermission != null) {
+            onRequestPermission()
+        } else {
+            localPermLauncher.launch(TermuxBridge.PERMISSION_RUN_COMMAND)
+        }
     }
 
     val statusText = when {
@@ -204,17 +278,236 @@ fun TermuxConnectionCard(
             testTag = "termux_install_button"
         )
 
-        // Step 2: Grant Permission
-        TermuxSetupStepRow(
-            title = stringResource(R.string.termux_step_perm_title),
-            subtitle = if (status.hasPermission) stringResource(R.string.termux_step_perm_done) else null,
-            done = status.hasPermission,
-            actionLabel = if (status.isInstalled && !status.hasPermission) {
-                stringResource(R.string.termux_step_perm_action)
-            } else null,
-            onAction = { permLauncher.launch(TermuxBridge.PERMISSION_RUN_COMMAND) },
-            testTag = "termux_permission_button"
-        )
+        // Step 2: Grant Permission (with manual App Info + HyperOS/ADB fallback)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .border(
+                    width = 1.dp,
+                    color = if (status.isInstalled && !status.hasPermission && (showManualPermHelp || !status.isPermissionDeclared)) {
+                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    },
+                    shape = RoundedCornerShape(14.dp)
+                )
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = if (status.hasPermission) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = if (status.hasPermission) EmeraldLive else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.termux_step_perm_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    val step2Subtitle = when {
+                        status.hasPermission -> stringResource(R.string.termux_step_perm_done)
+                        status.isInstalled && !status.isPermissionDeclared -> stringResource(R.string.termux_step_perm_missing_decl)
+                        else -> null
+                    }
+                    if (!step2Subtitle.isNullOrBlank()) {
+                        Text(
+                            text = step2Subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (status.hasPermission) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            }
+                        )
+                    }
+                }
+                if (status.isInstalled && !status.hasPermission) {
+                    if (!status.isPermissionDeclared) {
+                        FilledTonalButton(
+                            onClick = { TermuxBridge.openTermuxDownload(context) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("termux_get_compatible_button")
+                        ) {
+                            Text(stringResource(R.string.termux_step_install_action))
+                        }
+                    } else {
+                        FilledTonalButton(
+                            onClick = requestTermuxPermission,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("termux_permission_button")
+                        ) {
+                            Text(stringResource(R.string.termux_step_perm_action))
+                        }
+                    }
+                }
+            }
+
+            if (status.isInstalled && !status.hasPermission && status.isPermissionDeclared) {
+                if (!showManualPermHelp) {
+                    TextButton(
+                        onClick = { showManualPermHelp = true },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("termux_show_manual_perm_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.termux_perm_manual_toggle),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showManualPermHelp,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.08f))
+                            .border(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.termux_perm_manual_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (isXiaomiDevice) {
+                            Text(
+                                text = stringResource(R.string.termux_perm_xiaomi_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    TermuxBridge.openAppPermissionSettings(context, context.packageName)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("termux_open_app_info_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.termux_open_app_info_action),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    TermuxBridge.openAppPermissionSettings(context, TermuxBridge.TERMUX_PACKAGE)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("termux_open_termux_info_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.termux_open_termux_info_action),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showAdbHelp = !showAdbHelp }
+                                .padding(vertical = 6.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(R.string.termux_perm_adb_toggle),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Icon(
+                                imageVector = if (showAdbHelp) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        AnimatedVisibility(visible = showAdbHelp) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = stringResource(R.string.termux_perm_adb_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = adbCommand,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = JetBrainsMonoFontFamily
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .horizontalScroll(rememberScrollState())
+                                        )
+                                        IconButton(
+                                            onClick = {
+                                                clipboard.setText(AnnotatedString(adbCommand))
+                                                Toast.makeText(
+                                                    context,
+                                                    context.getString(R.string.termux_adb_copied),
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            },
+                                            modifier = Modifier.testTag("termux_copy_adb_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ContentCopy,
+                                                contentDescription = stringResource(R.string.copy_action),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Step 3: Enable external apps in Termux
         Column(
@@ -458,6 +751,9 @@ fun TermuxSetupSheet(
     initiallyConnected: Boolean = false,
     onWorkDirChange: (String) -> Unit,
     onConnectionChanged: (Boolean) -> Unit,
+    onRequestPermission: (() -> Unit)? = null,
+    permissionResultNonce: Int = 0,
+    permissionDenied: Boolean = false,
     onEnableAndClose: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -537,7 +833,10 @@ fun TermuxSetupSheet(
                         onConnectionChanged = { isConnected ->
                             connected = isConnected
                             onConnectionChanged(isConnected)
-                        }
+                        },
+                        onRequestPermission = onRequestPermission,
+                        permissionResultNonce = permissionResultNonce,
+                        permissionDenied = permissionDenied
                     )
 
                     Row(

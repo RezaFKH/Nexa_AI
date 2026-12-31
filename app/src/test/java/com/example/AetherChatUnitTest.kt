@@ -1147,6 +1147,26 @@ class AetherChatUnitTest {
         )
         assertEquals("21.0 MB", com.example.update.AppUpdateManager.formatBytes(22020096L))
     }
+
+    @Test
+    fun `termux bridge builds adb grant command and detects xiaomi poco devices`() {
+        assertEquals(
+            "adb shell pm grant com.aistudio.aetherchat.vrmkqp com.termux.permission.RUN_COMMAND",
+            com.example.termux.TermuxBridge.adbGrantCommand("com.aistudio.aetherchat.vrmkqp")
+        )
+        assertTrue(com.example.termux.TermuxBridge.isXiaomiFamilyDevice("Xiaomi", "POCO"))
+        assertTrue(com.example.termux.TermuxBridge.isXiaomiFamilyDevice("Xiaomi", "Redmi"))
+        assertTrue(com.example.termux.TermuxBridge.isXiaomiFamilyDevice("POCO", "poco"))
+        assertFalse(com.example.termux.TermuxBridge.isXiaomiFamilyDevice("Google", "google"))
+
+        val missingDecl = com.example.termux.TermuxEnvironmentStatus(
+            isInstalled = true,
+            hasPermission = false,
+            isPermissionDeclared = false
+        )
+        assertFalse(missingDecl.isReadyForCommands)
+        assertFalse(missingDecl.isPermissionDeclared)
+    }
 }
 
 
