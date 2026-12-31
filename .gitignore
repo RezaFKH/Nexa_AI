@@ -15,4 +15,15 @@
 .cxx
 local.properties
 .env
+backend/.env
 debug.keystore
+*.jks
+*.keystore
+release-artifacts/
+release-notes.md
+.build-outputs/
+.aistudio/
+node_modules/
+backend/node_modules/
+public/assets/aistudio/
+

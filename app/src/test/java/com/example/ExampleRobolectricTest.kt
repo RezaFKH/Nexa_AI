@@ -348,5 +348,51 @@ class ExampleRobolectricTest {
       db.close()
     }
   }
+
+  @Test
+  fun `termux result parser normalizes RESULT_OK err code, ignores blank errmsg, and reports missing bundles`() {
+    val okBundle = android.os.Bundle().apply {
+      putString("stdout", "NexaAI connected!\naarch64")
+      putString("stderr", "")
+      putInt("exitCode", 0)
+      putInt("err", android.app.Activity.RESULT_OK)
+      putString("errmsg", "")
+    }
+    val okIntent = android.content.Intent(com.example.termux.TermuxBridge.ACTION_TERMUX_RESULT).apply {
+      putExtra(com.example.termux.TermuxBridge.EXTRA_REQUEST_ID, "req-1")
+      putExtra(com.example.termux.TermuxBridge.EXTRA_RESULT_BUNDLE, okBundle)
+    }
+    val parsedOk = com.example.termux.TermuxResultService.parseResultIntent(okIntent)!!
+    assertEquals("req-1", parsedOk.requestId)
+    assertEquals("NexaAI connected!\naarch64", parsedOk.stdout)
+    assertEquals(0, parsedOk.exitCode)
+    assertEquals(0, parsedOk.errCode)
+    assertEquals(null, parsedOk.errMessage)
+
+    val missingBundleIntent = android.content.Intent(com.example.termux.TermuxBridge.ACTION_TERMUX_RESULT).apply {
+      putExtra(com.example.termux.TermuxBridge.EXTRA_REQUEST_ID, "req-2")
+      putExtra("unexpected_key", "val")
+    }
+    val parsedMissing = com.example.termux.TermuxResultService.parseResultIntent(missingBundleIntent)!!
+    assertEquals(-1, parsedMissing.exitCode)
+    assertEquals(1, parsedMissing.errCode)
+    assertEquals(
+      true,
+      parsedMissing.errMessage?.contains("unexpected_key")
+    )
+
+    val errBundle = android.os.Bundle().apply {
+      putInt("err", 2)
+      putString("errmsg", "allow-external-apps is false")
+      putInt("exitCode", -1)
+    }
+    val errIntent = android.content.Intent(com.example.termux.TermuxBridge.ACTION_TERMUX_RESULT).apply {
+      putExtra(com.example.termux.TermuxBridge.EXTRA_REQUEST_ID, "req-3")
+      putExtra(com.example.termux.TermuxBridge.EXTRA_RESULT_BUNDLE, errBundle)
+    }
+    val parsedErr = com.example.termux.TermuxResultService.parseResultIntent(errIntent)!!
+    assertEquals(2, parsedErr.errCode)
+    assertEquals("allow-external-apps is false", parsedErr.errMessage)
+  }
 }
 

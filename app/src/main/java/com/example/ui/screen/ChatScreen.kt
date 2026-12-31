@@ -59,7 +59,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Menu
@@ -68,6 +67,7 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
@@ -112,6 +112,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -125,6 +129,10 @@ import com.example.ui.components.DocumentViewerDialog
 import com.example.ui.components.InChatSearchBar
 import com.example.ui.components.MessageBubble
 import com.example.ui.components.ModelSwitcherSheet
+import com.example.ui.components.TermuxApprovalCard
+import com.example.ui.components.TermuxRunningCard
+import com.example.ui.components.TermuxSetupSheet
+import com.example.termux.TermuxBridge
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.viewmodel.ChatToast
 import com.example.ui.viewmodel.ChatUiState
@@ -145,6 +153,7 @@ fun ChatScreen(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val snackbarHostState = remember { SnackbarHostState() }
     var showModelSheet by remember { mutableStateOf(false) }
+    var showTermuxSetupSheet by remember { mutableStateOf(false) }
     var inspectedAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
     val continuePromptText = stringResource(R.string.continue_prompt_text)
     val answerDirectlyHint = stringResource(R.string.answer_directly_system_hint)
@@ -154,6 +163,20 @@ fun ChatScreen(
     val dismissKeyboard: () -> Unit = {
         listFocusManager.clearFocus(force = true)
         softwareKeyboard?.hide()
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, state.termuxConnected, state.termuxModeEnabled) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME &&
+                (state.termuxConnected || state.termuxModeEnabled) &&
+                !TermuxBridge.checkStatus(context).isReadyForCommands
+            ) {
+                viewModel.handleTermuxConnectionLost()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(Unit) {
@@ -291,10 +314,6 @@ fun ChatScreen(
                     dismissKeyboard()
                     showModelSheet = true
                 },
-                onNewChat = {
-                    dismissKeyboard()
-                    viewModel.startNewChat()
-                },
                 onComposerTextChange = viewModel::onComposerTextChange,
                 onSelectSlashSkill = viewModel::selectSlashSkill,
                 onClearActiveSkill = viewModel::clearActiveSkill,
@@ -322,6 +341,26 @@ fun ChatScreen(
                 onToggleThinkMode = viewModel::toggleThinkMode,
                 onToggleSearchGrounding = viewModel::toggleSearchGrounding,
                 onToggleResearchMode = viewModel::toggleResearchMode,
+                onToggleTermuxMode = {
+                    if (state.termuxModeEnabled) {
+                        viewModel.setTermuxMode(false)
+                    } else {
+                        val envStatus = TermuxBridge.checkStatus(context)
+                        if (envStatus.isReadyForCommands && state.termuxConnected) {
+                            viewModel.setTermuxMode(true)
+                        } else {
+                            if (!envStatus.isReadyForCommands && state.termuxConnected) {
+                                viewModel.setTermuxConnected(false)
+                            }
+                            dismissKeyboard()
+                            showTermuxSetupSheet = true
+                        }
+                    }
+                },
+                onSetTermuxConfirmBeforeRun = viewModel::setTermuxConfirmBeforeRun,
+                onDisableTermuxMode = { viewModel.setTermuxMode(false) },
+                onApproveTermuxCommand = viewModel::approveTermuxCommand,
+                onDenyTermuxCommand = viewModel::denyTermuxCommand,
                 onSend = {
                     maybeRequestNotificationPermission()
                     viewModel.sendMessage()
@@ -397,6 +436,21 @@ fun ChatScreen(
         )
     }
 
+    if (showTermuxSetupSheet) {
+        TermuxSetupSheet(
+            workDir = state.termuxWorkDir,
+            initiallyConnected = state.termuxConnected,
+            onWorkDirChange = viewModel::setTermuxWorkDir,
+            onConnectionChanged = viewModel::setTermuxConnected,
+            onEnableAndClose = {
+                viewModel.setTermuxConnected(true)
+                viewModel.setTermuxMode(true)
+                showTermuxSetupSheet = false
+            },
+            onDismiss = { showTermuxSetupSheet = false }
+        )
+    }
+
     inspectedAttachment?.let { attachment ->
         DocumentViewerDialog(
             attachment = attachment,
@@ -413,7 +467,6 @@ private fun ChatWorkspace(
     onClearFocus: () -> Unit,
     onOpenDrawer: () -> Unit,
     onOpenModelSheet: () -> Unit,
-    onNewChat: () -> Unit,
     onComposerTextChange: (String) -> Unit,
     onSelectSlashSkill: (LlmSkill) -> Unit,
     onClearActiveSkill: () -> Unit,
@@ -424,6 +477,11 @@ private fun ChatWorkspace(
     onToggleThinkMode: () -> Unit,
     onToggleSearchGrounding: () -> Unit,
     onToggleResearchMode: () -> Unit,
+    onToggleTermuxMode: () -> Unit,
+    onSetTermuxConfirmBeforeRun: (Boolean) -> Unit,
+    onDisableTermuxMode: () -> Unit,
+    onApproveTermuxCommand: (String) -> Unit,
+    onDenyTermuxCommand: (String) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
     onRegenerate: () -> Unit,
@@ -603,6 +661,7 @@ private fun ChatWorkspace(
                     thinkModeActive = state.thinkModeEnabled,
                     searchGroundingActive = state.searchGroundingEnabled && state.selectedModel != null,
                     researchModeEnabled = state.researchModeEnabled && state.selectedModel != null,
+                    termuxModeEnabled = state.termuxModeEnabled && state.selectedModel != null,
                     backendEnabled = state.backendEnabled,
                     canSearchMessages = state.messages.isNotEmpty(),
                     searchActive = searchVisible,
@@ -617,8 +676,7 @@ private fun ChatWorkspace(
                         } else {
                             searchVisible = true
                         }
-                    },
-                    onNewChat = onNewChat
+                    }
                 )
                 InChatSearchBar(
                     visible = searchVisible,
@@ -657,10 +715,28 @@ private fun ChatWorkspace(
             }
         },
         bottomBar = {
-            Box(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                state.pendingTermuxCommand?.let { pending ->
+                    TermuxApprovalCard(
+                        pending = pending,
+                        onApprove = { onApproveTermuxCommand(pending.requestId) },
+                        onDeny = { onDenyTermuxCommand(pending.requestId) },
+                        modifier = Modifier
+                            .widthIn(max = 820.dp)
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                    )
+                }
+                state.runningTermuxCommand?.let { runningCmd ->
+                    TermuxRunningCard(
+                        command = runningCmd,
+                        modifier = Modifier
+                            .widthIn(max = 820.dp)
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                    )
+                }
                 ChatComposer(
                     text = state.composerText,
                     activeModelName = state.selectedModel?.displayName,
@@ -669,6 +745,8 @@ private fun ChatWorkspace(
                     supportsSearchGrounding = state.selectedModel?.supportsSearchGrounding == true,
                     searchGroundingEnabled = state.searchGroundingEnabled,
                     researchModeEnabled = state.researchModeEnabled,
+                    termuxModeEnabled = state.termuxModeEnabled,
+                    termuxConfirmBeforeRun = state.termuxConfirmBeforeRun,
                     pendingAttachments = state.pendingAttachments,
                     isGenerating = state.isGenerating,
                     activeSkill = state.activeSkill,
@@ -687,6 +765,9 @@ private fun ChatWorkspace(
                     onToggleThinkMode = onToggleThinkMode,
                     onToggleSearchGrounding = onToggleSearchGrounding,
                     onToggleResearchMode = onToggleResearchMode,
+                    onToggleTermuxMode = onToggleTermuxMode,
+                    onSetTermuxConfirmBeforeRun = onSetTermuxConfirmBeforeRun,
+                    onDisableTermuxMode = onDisableTermuxMode,
                     onSend = onSend,
                     onStop = onStop,
                     modifier = Modifier.widthIn(max = 820.dp)
@@ -899,13 +980,13 @@ private fun ChatTopBar(
     thinkModeActive: Boolean,
     searchGroundingActive: Boolean,
     researchModeEnabled: Boolean,
+    termuxModeEnabled: Boolean,
     backendEnabled: Boolean,
     canSearchMessages: Boolean,
     searchActive: Boolean,
     onOpenDrawer: () -> Unit,
     onOpenModelSheet: () -> Unit,
-    onToggleSearch: () -> Unit,
-    onNewChat: () -> Unit
+    onToggleSearch: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -991,6 +1072,14 @@ private fun ChatTopBar(
                     modifier = Modifier.size(15.dp)
                 )
             }
+            if (termuxModeEnabled) {
+                Icon(
+                    imageVector = Icons.Rounded.Terminal,
+                    contentDescription = stringResource(R.string.termux_mode_label),
+                    tint = EmeraldLive,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
             if (backendEnabled) {
                 Box(
                     modifier = Modifier
@@ -1007,8 +1096,11 @@ private fun ChatTopBar(
             )
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            AnimatedVisibility(
+        Box(
+            modifier = Modifier.size(if (isExpanded && !canSearchMessages) 12.dp else 48.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            androidx.compose.animation.AnimatedVisibility(
                 visible = canSearchMessages,
                 enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.8f),
                 exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.8f)
@@ -1027,16 +1119,6 @@ private fun ChatTopBar(
                         }
                     )
                 }
-            }
-            IconButton(
-                onClick = onNewChat,
-                modifier = Modifier.testTag("top_new_chat_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.EditNote,
-                    contentDescription = stringResource(R.string.nav_new_chat),
-                    tint = MaterialTheme.colorScheme.onSurface
-                )
             }
         }
     }

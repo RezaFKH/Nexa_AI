@@ -8,7 +8,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.background.GenerationCoordinator
+import com.example.background.PendingTermuxCommand
 import com.example.background.StreamingState
+import com.example.termux.TermuxBridge
 import com.example.data.model.AiModel
 import com.example.data.model.AiProvider
 import com.example.data.model.ChatAttachment
@@ -65,7 +67,13 @@ data class ChatUiState(
     val matchingSlashSkills: List<LlmSkill> = emptyList(),
     val usedContextTokens: Int = 0,
     val maxContextTokens: Int = 128_000,
-    val contextUsageFraction: Float = 0f
+    val contextUsageFraction: Float = 0f,
+    val termuxModeEnabled: Boolean = false,
+    val termuxConfirmBeforeRun: Boolean = true,
+    val termuxWorkDir: String = TermuxBridge.DEFAULT_WORKDIR,
+    val termuxConnected: Boolean = false,
+    val pendingTermuxCommand: PendingTermuxCommand? = null,
+    val runningTermuxCommand: String? = null
 )
 
 class ChatViewModel(
@@ -125,7 +133,11 @@ class ChatViewModel(
         repository.preferencesStore.backendEnabled,
         repository.preferencesStore.backendUrl,
         repository.observeSkills(),
-        _activeSkill
+        _activeSkill,
+        repository.preferencesStore.termuxMode,
+        repository.preferencesStore.termuxConfirmBeforeRun,
+        repository.preferencesStore.termuxWorkDir,
+        repository.preferencesStore.termuxConnected
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val providers = values[0] as List<ProviderWithModels>
@@ -157,6 +169,10 @@ class ChatViewModel(
         @Suppress("UNCHECKED_CAST")
         val skills = values[17] as List<LlmSkill>
         val activeSkill = values[18] as LlmSkill?
+        val prefTermuxMode = values[19] as Boolean
+        val prefTermuxConfirm = values[20] as Boolean
+        val prefTermuxWorkDir = values[21] as String
+        val prefTermuxConnected = values[22] as Boolean
 
         val activeConv = conversations.firstOrNull { it.id == activeConvId }
         val targetProviderId = activeConv?.providerId ?: prefProviderId
@@ -239,7 +255,17 @@ class ChatViewModel(
             matchingSlashSkills = matchingSkills,
             usedContextTokens = contextUsage.usedTokens,
             maxContextTokens = contextUsage.maxTokens,
-            contextUsageFraction = contextUsage.fraction
+            contextUsageFraction = contextUsage.fraction,
+            termuxModeEnabled = prefTermuxMode && prefTermuxConnected && (selectedModel != null),
+            termuxConfirmBeforeRun = prefTermuxConfirm,
+            termuxWorkDir = prefTermuxWorkDir,
+            termuxConnected = prefTermuxConnected,
+            pendingTermuxCommand = streamingState.pendingTermuxCommand?.takeIf {
+                it.conversationId == activeConvId
+            },
+            runningTermuxCommand = streamingState.runningTermuxCommand?.takeIf {
+                streamingState.pendingTermuxCommand == null && activeConvId != null && generating
+            }
         )
     }.stateIn(
         scope = viewModelScope,
@@ -381,6 +407,50 @@ class ChatViewModel(
         viewModelScope.launch {
             repository.preferencesStore.setResearchMode(next)
         }
+    }
+
+    fun setTermuxMode(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.preferencesStore.setTermuxMode(enabled)
+            _toastEvents.emit(
+                ChatToast.Resource(
+                    if (enabled) R.string.termux_enabled_toast else R.string.termux_disabled_toast
+                )
+            )
+        }
+    }
+
+    fun setTermuxConfirmBeforeRun(confirm: Boolean) {
+        viewModelScope.launch {
+            repository.preferencesStore.setTermuxConfirmBeforeRun(confirm)
+        }
+    }
+
+    fun setTermuxWorkDir(workDir: String) {
+        viewModelScope.launch {
+            repository.preferencesStore.setTermuxWorkDir(workDir)
+        }
+    }
+
+    fun setTermuxConnected(connected: Boolean) {
+        viewModelScope.launch {
+            repository.preferencesStore.setTermuxConnected(connected)
+        }
+    }
+
+    fun handleTermuxConnectionLost() {
+        viewModelScope.launch {
+            repository.preferencesStore.setTermuxConnected(false)
+            repository.preferencesStore.setTermuxMode(false)
+        }
+    }
+
+    fun approveTermuxCommand(requestId: String) {
+        generationCoordinator.approvePendingTermuxCommand(requestId)
+    }
+
+    fun denyTermuxCommand(requestId: String) {
+        generationCoordinator.denyPendingTermuxCommand(requestId)
     }
 
     fun addAttachments(context: Context, uris: List<Uri>) {
@@ -539,7 +609,10 @@ class ChatViewModel(
                 thinkMode = state.thinkModeEnabled,
                 searchGrounding = state.searchGroundingEnabled,
                 researchMode = state.researchModeEnabled,
-                systemPrompt = invokedSkill?.systemInstructions.orEmpty()
+                systemPrompt = invokedSkill?.systemInstructions.orEmpty(),
+                termuxEnabled = state.termuxModeEnabled,
+                termuxWorkDir = state.termuxWorkDir,
+                termuxConfirmBeforeRun = state.termuxConfirmBeforeRun
             )
         }
     }
@@ -552,13 +625,15 @@ class ChatViewModel(
         val model = state.selectedModel ?: return
 
         val msgs = state.messages
-        val lastAssistant = msgs.lastOrNull { it.role == MessageRole.ASSISTANT }
-        val historyWithoutLastAssistant = if (lastAssistant != null) {
-            msgs.dropLastWhile { it.id == lastAssistant.id }
+        val lastAssistantIdx = msgs.indexOfLast { it.role == MessageRole.ASSISTANT }
+        val (historyWithoutLastAssistant, messagesToDelete) = if (lastAssistantIdx >= 0) {
+            msgs.take(lastAssistantIdx) to msgs.drop(lastAssistantIdx)
         } else {
-            msgs
+            msgs to emptyList()
         }
-        val lastUser = historyWithoutLastAssistant.lastOrNull { it.role == MessageRole.USER } ?: return
+        val lastUser = historyWithoutLastAssistant.lastOrNull {
+            it.role == MessageRole.USER && !com.example.termux.TermuxCommandProtocol.isResultMessage(it.content)
+        } ?: historyWithoutLastAssistant.lastOrNull { it.role == MessageRole.USER } ?: return
         val skillInstructions = if (lastUser.skillCommand.isNotBlank()) {
             state.skills.firstOrNull {
                 it.commandName.equals(lastUser.skillCommand, ignoreCase = true)
@@ -568,8 +643,8 @@ class ChatViewModel(
         }
 
         generationCoordinator.launchGeneration {
-            if (lastAssistant != null) {
-                repository.deleteMessage(lastAssistant.id)
+            messagesToDelete.forEach { msg ->
+                repository.deleteMessage(msg.id)
             }
             executeStream(
                 conversationId = convId,
@@ -581,7 +656,10 @@ class ChatViewModel(
                 thinkMode = state.thinkModeEnabled,
                 searchGrounding = state.searchGroundingEnabled,
                 researchMode = state.researchModeEnabled,
-                systemPrompt = skillInstructions
+                systemPrompt = skillInstructions,
+                termuxEnabled = state.termuxModeEnabled,
+                termuxWorkDir = state.termuxWorkDir,
+                termuxConfirmBeforeRun = state.termuxConfirmBeforeRun
             )
         }
     }
@@ -603,7 +681,9 @@ class ChatViewModel(
 
         val historyWithoutLastAssistant = msgs.take(lastAssistantIdx)
             .filter { !it.isStreaming && it.errorMessage == null }
-        val lastUser = historyWithoutLastAssistant.lastOrNull { it.role == MessageRole.USER } ?: return
+        val lastUser = historyWithoutLastAssistant.lastOrNull {
+            it.role == MessageRole.USER && !com.example.termux.TermuxCommandProtocol.isResultMessage(it.content)
+        } ?: historyWithoutLastAssistant.lastOrNull { it.role == MessageRole.USER } ?: return
         val skillInstructions = if (lastUser.skillCommand.isNotBlank()) {
             state.skills.firstOrNull {
                 it.commandName.equals(lastUser.skillCommand, ignoreCase = true)
@@ -730,7 +810,10 @@ class ChatViewModel(
                 thinkMode = state.thinkModeEnabled,
                 searchGrounding = state.searchGroundingEnabled,
                 researchMode = state.researchModeEnabled,
-                systemPrompt = skillInstructions
+                systemPrompt = skillInstructions,
+                termuxEnabled = state.termuxModeEnabled,
+                termuxWorkDir = state.termuxWorkDir,
+                termuxConfirmBeforeRun = state.termuxConfirmBeforeRun
             )
         }
     }

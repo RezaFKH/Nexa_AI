@@ -242,7 +242,10 @@ class MainActivity : ComponentActivity() {
                             ) { backStackEntry ->
                                 val openAddProvider = backStackEntry.arguments?.getBoolean("openAddProvider") ?: false
                                 val settingsViewModel: SettingsViewModel = viewModel(
-                                    factory = SettingsViewModel.factory(container.chatRepository)
+                                    factory = SettingsViewModel.factory(
+                                        container.chatRepository,
+                                        container.appUpdateManager
+                                    )
                                 )
                                 val providersViewModel: ProvidersViewModel = viewModel(
                                     factory = ProvidersViewModel.factory(container.chatRepository)

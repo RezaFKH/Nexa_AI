@@ -13,6 +13,7 @@ import com.example.data.remote.BackendApiClient
 import com.example.data.remote.LlmGateway
 import com.example.data.remote.WebSearchClient
 import com.example.data.repository.ChatRepository
+import com.example.update.AppUpdateManager
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.OkHttpClient
@@ -59,6 +60,11 @@ class AppContainer(application: Application) {
     val generationCoordinator = GenerationCoordinator(
         appContext = application,
         repository = chatRepository
+    )
+
+    val appUpdateManager = AppUpdateManager(
+        okHttpClient = okHttpClient,
+        moshi = moshi
     )
 }
 

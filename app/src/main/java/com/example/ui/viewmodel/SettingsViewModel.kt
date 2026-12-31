@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.backup.ParsedBackupPreview
 import com.example.data.backup.RestoreConflictMode
@@ -12,18 +13,48 @@ import com.example.data.model.ChatConversation
 import com.example.data.repository.ChatRepository
 import com.example.ui.theme.AppLanguage
 import com.example.ui.theme.ThemeMode
+import com.example.update.AppUpdateError
+import com.example.update.AppUpdateErrorKind
+import com.example.update.AppUpdateManager
+import com.example.update.GitHubRelease
+import com.example.update.UpdateCheckResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 
 sealed class SettingsStatus {
     data object DirectMode : SettingsStatus()
     data object Connecting : SettingsStatus()
     data class Connected(val summary: String) : SettingsStatus()
     data class Error(val message: String?) : SettingsStatus()
+}
+
+sealed interface AppUpdateState {
+    data object Idle : AppUpdateState
+    data object Checking : AppUpdateState
+    data class UpToDate(val currentVersion: String) : AppUpdateState
+    data class Available(val release: GitHubRelease) : AppUpdateState
+    data class Downloading(
+        val release: GitHubRelease,
+        val bytesDownloaded: Long,
+        val totalBytes: Long,
+        val progress: Float?
+    ) : AppUpdateState
+    data class ReadyToInstall(
+        val release: GitHubRelease,
+        val apkFile: File,
+        val needsPermission: Boolean
+    ) : AppUpdateState
+    data class Error(
+        val error: AppUpdateError,
+        val retryRelease: GitHubRelease? = null
+    ) : AppUpdateState
 }
 
 data class SettingsUiState(
@@ -38,16 +69,22 @@ data class SettingsUiState(
     val messageCounts: Map<String, Int> = emptyMap(),
     val isBackupBusy: Boolean = false,
     val backupNotice: String? = null,
-    val pendingRestorePreview: ParsedBackupPreview? = null
+    val pendingRestorePreview: ParsedBackupPreview? = null,
+    val updateState: AppUpdateState = AppUpdateState.Idle
 )
 
-class SettingsViewModel(private val repository: ChatRepository) : ViewModel() {
+class SettingsViewModel(
+    private val repository: ChatRepository,
+    private val appUpdateManager: AppUpdateManager
+) : ViewModel() {
     private val _isTesting = MutableStateFlow(false)
     private val _connectionSuccess = MutableStateFlow<Boolean?>(null)
     private val _status = MutableStateFlow<SettingsStatus>(SettingsStatus.DirectMode)
     private val _isBackupBusy = MutableStateFlow(false)
     private val _backupNotice = MutableStateFlow<String?>(null)
     private val _pendingRestorePreview = MutableStateFlow<ParsedBackupPreview?>(null)
+    private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
+    private var updateJob: Job? = null
 
     @Suppress("UNCHECKED_CAST")
     val uiState: StateFlow<SettingsUiState> = combine<Any?, SettingsUiState>(
@@ -62,34 +99,23 @@ class SettingsViewModel(private val repository: ChatRepository) : ViewModel() {
         repository.observeConversationMessageCounts(),
         _isBackupBusy,
         _backupNotice,
-        _pendingRestorePreview
+        _pendingRestorePreview,
+        _updateState
     ) { values ->
-        val enabled = values[0] as Boolean
-        val url = values[1] as String
-        val theme = values[2] as ThemeMode
-        val language = values[3] as AppLanguage
-        val testing = values[4] as Boolean
-        val success = values[5] as Boolean?
-        val status = values[6] as SettingsStatus
-        val conversations = values[7] as List<ChatConversation>
-        val messageCounts = values[8] as Map<String, Int>
-        val backupBusy = values[9] as Boolean
-        val backupNotice = values[10] as String?
-        val restorePreview = values[11] as ParsedBackupPreview?
-
         SettingsUiState(
-            backendEnabled = enabled,
-            backendUrl = url,
-            themeMode = theme,
-            appLanguage = language,
-            isTestingConnection = testing,
-            connectionSuccess = success,
-            status = status,
-            conversations = conversations,
-            messageCounts = messageCounts,
-            isBackupBusy = backupBusy,
-            backupNotice = backupNotice,
-            pendingRestorePreview = restorePreview
+            backendEnabled = values[0] as Boolean,
+            backendUrl = values[1] as String,
+            themeMode = values[2] as ThemeMode,
+            appLanguage = values[3] as AppLanguage,
+            isTestingConnection = values[4] as Boolean,
+            connectionSuccess = values[5] as Boolean?,
+            status = values[6] as SettingsStatus,
+            conversations = values[7] as List<ChatConversation>,
+            messageCounts = values[8] as Map<String, Int>,
+            isBackupBusy = values[9] as Boolean,
+            backupNotice = values[10] as String?,
+            pendingRestorePreview = values[11] as ParsedBackupPreview?,
+            updateState = values[12] as AppUpdateState
         )
     }.stateIn(
         scope = viewModelScope,
@@ -214,12 +240,116 @@ class SettingsViewModel(private val repository: ChatRepository) : ViewModel() {
         _backupNotice.value = null
     }
 
+    fun checkForUpdates() {
+        if (_updateState.value is AppUpdateState.Checking ||
+            _updateState.value is AppUpdateState.Downloading
+        ) return
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            _updateState.value = AppUpdateState.Checking
+            when (
+                val result = appUpdateManager.checkLatestRelease(
+                    currentVersionName = BuildConfig.VERSION_NAME,
+                    currentVersionCode = BuildConfig.VERSION_CODE
+                )
+            ) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _updateState.value = AppUpdateState.Available(result.release)
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _updateState.value = AppUpdateState.UpToDate(result.currentVersion)
+                }
+                is UpdateCheckResult.Failure -> {
+                    _updateState.value = AppUpdateState.Error(error = result.error)
+                }
+            }
+        }
+    }
+
+    fun startUpdateDownload(context: Context, release: GitHubRelease) {
+        if (_updateState.value is AppUpdateState.Downloading) return
+        val appContext = context.applicationContext
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            _updateState.value = AppUpdateState.Downloading(
+                release = release,
+                bytesDownloaded = 0L,
+                totalBytes = release.apkSizeBytes.takeIf { it > 0L } ?: -1L,
+                progress = if (release.apkSizeBytes > 0L) 0f else null
+            )
+            try {
+                val result = appUpdateManager.downloadApk(
+                    context = appContext,
+                    release = release,
+                    onProgress = { downloaded, total ->
+                        val frac = if (total > 0L) {
+                            (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            null
+                        }
+                        _updateState.value = AppUpdateState.Downloading(
+                            release = release,
+                            bytesDownloaded = downloaded,
+                            totalBytes = total,
+                            progress = frac
+                        )
+                    }
+                )
+                result.onSuccess { apkFile ->
+                    val needsPerm = !appUpdateManager.canRequestPackageInstalls(appContext)
+                    _updateState.value = AppUpdateState.ReadyToInstall(
+                        release = release,
+                        apkFile = apkFile,
+                        needsPermission = needsPerm
+                    )
+                }.onFailure { err ->
+                    val kind = when (err) {
+                        is SecurityException, is IllegalArgumentException -> AppUpdateErrorKind.INVALID_URL
+                        is AppUpdateManager.InvalidApkException -> AppUpdateErrorKind.INVALID_APK
+                        else -> AppUpdateErrorKind.DOWNLOAD_FAILED
+                    }
+                    _updateState.value = AppUpdateState.Error(
+                        error = AppUpdateError(kind, err.localizedMessage),
+                        retryRelease = release
+                    )
+                }
+            } catch (ce: CancellationException) {
+                if (_updateState.value is AppUpdateState.Downloading) {
+                    _updateState.value = AppUpdateState.Idle
+                }
+                throw ce
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateJob?.cancel()
+        updateJob = null
+        _updateState.value = AppUpdateState.Idle
+    }
+
+    fun dismissUpdateDialog() {
+        if (_updateState.value is AppUpdateState.Downloading) return
+        _updateState.value = AppUpdateState.Idle
+    }
+
+    fun refreshInstallPermissionState(context: Context) {
+        val current = _updateState.value
+        if (current is AppUpdateState.ReadyToInstall) {
+            val needsPerm = !appUpdateManager.canRequestPackageInstalls(context)
+            _updateState.value = current.copy(needsPermission = needsPerm)
+        }
+    }
+
     companion object {
-        fun factory(repository: ChatRepository): ViewModelProvider.Factory =
+        fun factory(
+            repository: ChatRepository,
+            appUpdateManager: AppUpdateManager
+        ): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    return SettingsViewModel(repository) as T
+                    return SettingsViewModel(repository, appUpdateManager) as T
                 }
             }
     }

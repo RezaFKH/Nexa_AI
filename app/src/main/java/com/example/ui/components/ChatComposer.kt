@@ -42,12 +42,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
@@ -104,6 +108,7 @@ import com.example.data.model.LlmSkill
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.VazirmatnFontFamily
 import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.ui.res.pluralStringResource
 import com.example.util.AttachmentHelper
 import com.example.util.BidiTextHelper
@@ -120,6 +125,8 @@ fun ChatComposer(
     supportsSearchGrounding: Boolean,
     searchGroundingEnabled: Boolean,
     researchModeEnabled: Boolean = false,
+    termuxModeEnabled: Boolean = false,
+    termuxConfirmBeforeRun: Boolean = true,
     pendingAttachments: List<ChatAttachment>,
     isGenerating: Boolean,
     activeSkill: LlmSkill?,
@@ -138,6 +145,9 @@ fun ChatComposer(
     onToggleThinkMode: () -> Unit,
     onToggleSearchGrounding: () -> Unit,
     onToggleResearchMode: () -> Unit = {},
+    onToggleTermuxMode: () -> Unit = {},
+    onSetTermuxConfirmBeforeRun: (Boolean) -> Unit = {},
+    onDisableTermuxMode: () -> Unit = {},
     onSend: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier
@@ -149,6 +159,8 @@ fun ChatComposer(
     val searchActive = searchGroundingEnabled && canUseSearch
     val canUseResearch = activeModelName != null
     val researchActive = researchModeEnabled && canUseResearch
+    val canUseTermux = activeModelName != null
+    val termuxActive = termuxModeEnabled && canUseTermux
 
     Column(
         modifier = modifier
@@ -422,6 +434,28 @@ fun ChatComposer(
                             onToggleResearchMode()
                         }
                     )
+
+                    TermuxShellModeButton(
+                        active = termuxActive,
+                        available = canUseTermux,
+                        confirmBeforeRun = termuxConfirmBeforeRun,
+                        onActivate = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleTermuxMode()
+                        },
+                        onSelectManual = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSetTermuxConfirmBeforeRun(true)
+                        },
+                        onSelectAuto = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSetTermuxConfirmBeforeRun(false)
+                        },
+                        onTurnOff = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onDisableTermuxMode()
+                        }
+                    )
                 }
 
                 Row(
@@ -555,6 +589,218 @@ private fun ComposerModeToggle(
                 contentDescription = contentDescription,
                 tint = fg,
                 modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun TermuxShellModeButton(
+    active: Boolean,
+    available: Boolean,
+    confirmBeforeRun: Boolean,
+    onActivate: () -> Unit,
+    onSelectManual: () -> Unit,
+    onSelectAuto: () -> Unit,
+    onTurnOff: () -> Unit
+) {
+    var showMenu by remember { mutableStateOf(false) }
+
+    LaunchedEffect(active) {
+        if (!active && showMenu) {
+            showMenu = false
+        }
+    }
+
+    val modeStatusLabel = stringResource(
+        if (confirmBeforeRun) R.string.termux_mode_manual else R.string.termux_mode_auto
+    )
+    val baseLabel = stringResource(R.string.termux_mode_label)
+
+    Box(contentAlignment = Alignment.Center) {
+        ComposerModeToggle(
+            icon = Icons.Rounded.Terminal,
+            contentDescription = if (active) "$baseLabel · $modeStatusLabel" else baseLabel,
+            active = active,
+            available = available,
+            activeContainerColor = com.example.ui.theme.EmeraldLive.copy(alpha = 0.18f),
+            activeBorderColor = com.example.ui.theme.EmeraldLive,
+            activeContentColor = com.example.ui.theme.EmeraldLive,
+            testTag = "termux_mode_toggle",
+            onClick = {
+                if (active) {
+                    showMenu = true
+                } else {
+                    onActivate()
+                }
+            }
+        )
+
+        DropdownMenu(
+            expanded = showMenu,
+            onDismissRequest = { showMenu = false },
+            modifier = Modifier
+                .width(248.dp)
+                .testTag("termux_mode_menu")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(com.example.ui.theme.EmeraldLive)
+                        )
+                        Text(
+                            text = stringResource(R.string.termux_menu_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        text = stringResource(
+                            if (confirmBeforeRun) R.string.termux_mode_manual else R.string.termux_mode_auto
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (confirmBeforeRun) {
+                            com.example.ui.theme.EmeraldLive
+                        } else {
+                            MaterialTheme.colorScheme.tertiary
+                        }
+                    )
+                }
+
+                TermuxModeMenuOption(
+                    icon = Icons.Rounded.Shield,
+                    title = stringResource(R.string.termux_mode_manual),
+                    subtitle = stringResource(R.string.termux_mode_manual_desc),
+                    selected = confirmBeforeRun,
+                    accentColor = com.example.ui.theme.EmeraldLive,
+                    testTag = "termux_mode_manual_option",
+                    onClick = {
+                        onSelectManual()
+                        showMenu = false
+                    }
+                )
+
+                TermuxModeMenuOption(
+                    icon = Icons.Rounded.Bolt,
+                    title = stringResource(R.string.termux_mode_auto),
+                    subtitle = stringResource(R.string.termux_mode_auto_desc),
+                    selected = !confirmBeforeRun,
+                    accentColor = MaterialTheme.colorScheme.tertiary,
+                    testTag = "termux_mode_auto_option",
+                    onClick = {
+                        onSelectAuto()
+                        showMenu = false
+                    }
+                )
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 4.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            showMenu = false
+                            onTurnOff()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 9.dp)
+                        .testTag("termux_mode_turn_off_option"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PowerSettingsNew,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.termux_mode_turn_off),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TermuxModeMenuOption(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    accentColor: Color,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (selected) accentColor.copy(alpha = 0.14f) else Color.Transparent
+            )
+            .border(
+                width = 1.dp,
+                color = if (selected) accentColor.copy(alpha = 0.45f) else Color.Transparent,
+                shape = RoundedCornerShape(12.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 9.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (selected) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = accentColor,
+                modifier = Modifier.size(16.dp)
             )
         }
     }

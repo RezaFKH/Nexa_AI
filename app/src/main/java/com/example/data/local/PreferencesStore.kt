@@ -28,6 +28,10 @@ class PreferencesStore(private val context: Context) {
         val APP_LANGUAGE = stringPreferencesKey("app_language")
         val SKILLS_SEEDED = booleanPreferencesKey("skills_seeded")
         val NOTIFICATION_PROMPTED = booleanPreferencesKey("notification_prompted")
+        val TERMUX_MODE = booleanPreferencesKey("termux_mode")
+        val TERMUX_CONFIRM_BEFORE_RUN = booleanPreferencesKey("termux_confirm_before_run")
+        val TERMUX_WORKDIR = stringPreferencesKey("termux_workdir")
+        val TERMUX_CONNECTED = booleanPreferencesKey("termux_connected")
     }
 
     val backendEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.BACKEND_ENABLED] ?: false }
@@ -54,6 +58,13 @@ class PreferencesStore(private val context: Context) {
     }
     val skillsSeeded: Flow<Boolean> = context.dataStore.data.map { it[Keys.SKILLS_SEEDED] ?: false }
     val notificationPrompted: Flow<Boolean> = context.dataStore.data.map { it[Keys.NOTIFICATION_PROMPTED] ?: false }
+    val termuxMode: Flow<Boolean> = context.dataStore.data.map { it[Keys.TERMUX_MODE] ?: false }
+    val termuxConfirmBeforeRun: Flow<Boolean> = context.dataStore.data.map { it[Keys.TERMUX_CONFIRM_BEFORE_RUN] ?: true }
+    val termuxWorkDir: Flow<String> = context.dataStore.data.map {
+        it[Keys.TERMUX_WORKDIR]?.takeIf { dir -> dir.isNotBlank() }
+            ?: com.example.termux.TermuxBridge.DEFAULT_WORKDIR
+    }
+    val termuxConnected: Flow<Boolean> = context.dataStore.data.map { it[Keys.TERMUX_CONNECTED] ?: false }
 
     suspend fun setBackendConfig(enabled: Boolean, url: String) {
         context.dataStore.edit { prefs ->
@@ -100,5 +111,22 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun markNotificationPrompted() {
         context.dataStore.edit { it[Keys.NOTIFICATION_PROMPTED] = true }
+    }
+
+    suspend fun setTermuxMode(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.TERMUX_MODE] = enabled }
+    }
+
+    suspend fun setTermuxConfirmBeforeRun(confirm: Boolean) {
+        context.dataStore.edit { it[Keys.TERMUX_CONFIRM_BEFORE_RUN] = confirm }
+    }
+
+    suspend fun setTermuxWorkDir(workDir: String) {
+        val cleaned = workDir.trim().ifBlank { com.example.termux.TermuxBridge.DEFAULT_WORKDIR }
+        context.dataStore.edit { it[Keys.TERMUX_WORKDIR] = cleaned }
+    }
+
+    suspend fun setTermuxConnected(connected: Boolean) {
+        context.dataStore.edit { it[Keys.TERMUX_CONNECTED] = connected }
     }
 }

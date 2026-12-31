@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,16 +53,23 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.AetherChatApp
 import com.example.R
 import com.example.data.model.AiProvider
 import com.example.ui.components.ApiKeysAndModelsSection
+import com.example.ui.components.AppUpdateCard
+import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.BackupAndRestoreCard
 import com.example.ui.components.ProviderEditorBottomSheet
 import com.example.ui.components.RestorePreviewBottomSheet
 import com.example.ui.components.SelectBackupConversationsSheet
 import com.example.ui.theme.AppLanguage
 import com.example.ui.theme.ThemeMode
+import com.example.ui.viewmodel.AppUpdateState
 import com.example.ui.viewmodel.ProvidersViewModel
 import com.example.ui.viewmodel.SettingsViewModel
 import com.example.util.LocaleHelper
@@ -78,7 +86,49 @@ fun SettingsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val providersState by providersViewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val appUpdateManager = remember(context) {
+        (context.applicationContext as AetherChatApp).container.appUpdateManager
+    }
+
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.refreshInstallPermissionState(context)
+    }
+
+    // Track which APK path we already auto-launched so recompositions do not re-trigger the installer.
+    var autoLaunchedApkPath by remember { mutableStateOf<String?>(null) }
+
+    val launchInstaller: (AppUpdateState.ReadyToInstall) -> Unit = { ready ->
+        runCatching {
+            context.startActivity(appUpdateManager.createInstallIntent(context, ready.apkFile))
+        }
+    }
+
+    LaunchedEffect(state.updateState) {
+        val current = state.updateState
+        if (current is AppUpdateState.ReadyToInstall && !current.needsPermission) {
+            val path = current.apkFile.absolutePath
+            if (autoLaunchedApkPath != path) {
+                autoLaunchedApkPath = path
+                launchInstaller(current)
+            }
+        } else if (current is AppUpdateState.Idle || current is AppUpdateState.Checking) {
+            autoLaunchedApkPath = null
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshInstallPermissionState(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var showProviderSheet by rememberSaveable { mutableStateOf(false) }
     var editingProviderId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -202,6 +252,12 @@ fun SettingsScreen(
                     onOpenRestorePicker = {
                         importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                     }
+                )
+
+                // In-App GitHub Release Updater Card (RezaFKH/Nexa_AI)
+                AppUpdateCard(
+                    updateState = state.updateState,
+                    onCheckForUpdates = { viewModel.checkForUpdates() }
                 )
 
                 // Language Selector Card
@@ -398,4 +454,17 @@ fun SettingsScreen(
             onDismiss = { viewModel.dismissRestorePreview() }
         )
     }
+
+    AppUpdateDialog(
+        state = state.updateState,
+        onStartDownload = { release -> viewModel.startUpdateDownload(context, release) },
+        onCancelDownload = { viewModel.cancelUpdateDownload() },
+        onDismiss = { viewModel.dismissUpdateDialog() },
+        onOpenPermissionSettings = {
+            runCatching {
+                unknownSourcesLauncher.launch(appUpdateManager.createUnknownSourcesSettingsIntent(context))
+            }
+        },
+        onInstallNow = launchInstaller
+    )
 }

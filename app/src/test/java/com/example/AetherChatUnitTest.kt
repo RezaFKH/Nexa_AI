@@ -40,6 +40,8 @@ import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -810,5 +812,341 @@ class AetherChatUnitTest {
         assertTrue(idA1 != com.example.background.GenerationNotifier.NOTIFICATION_PROGRESS_ID)
         assertTrue(idA1 != idB)
     }
+
+    @Test
+    fun `termux command protocol builds prompt, extracts fenced commands, and round-trips results cleanly`() {
+        val sysPrompt = com.example.termux.TermuxCommandProtocol.buildSystemPrompt("/data/data/com.termux/files/home/app")
+        assertTrue(sysPrompt.contains("Termux Linux shell"))
+        assertTrue(sysPrompt.contains("/data/data/com.termux/files/home/app"))
+        assertTrue(sysPrompt.contains("```termux"))
+        assertTrue(sysPrompt.contains("[TERMUX_RESULT]"))
+
+        val reply = """
+            Let me check the repository status first.
+            ```termux
+            git status && git --no-pager log -n 3
+            ```
+        """.trimIndent()
+        assertEquals(
+            "git status && git --no-pager log -n 3",
+            com.example.termux.TermuxCommandProtocol.extractCommand(reply)
+        )
+        assertEquals(
+            null,
+            com.example.termux.TermuxCommandProtocol.extractCommand("Regular answer with ```python\nprint(1)\n```")
+        )
+
+        val okResult = com.example.termux.TermuxCommandResult(
+            command = "git status",
+            exitCode = 0,
+            stdout = "On branch main\nnothing to commit",
+            stderr = ""
+        )
+        val formattedOk = com.example.termux.TermuxCommandProtocol.formatResultMessage(okResult)
+        assertTrue(com.example.termux.TermuxCommandProtocol.isResultMessage(formattedOk))
+        val parsedOk = com.example.termux.TermuxCommandProtocol.parseResultMessage(formattedOk)!!
+        assertTrue(parsedOk.isSuccess)
+        assertEquals("git status", parsedOk.command)
+        assertEquals(0, parsedOk.exitCode)
+        assertEquals("On branch main\nnothing to commit", parsedOk.stdout)
+
+        val denied = com.example.termux.TermuxCommandResult(
+            command = "rm -rf build",
+            exitCode = -1,
+            denied = true
+        )
+        val parsedDenied = com.example.termux.TermuxCommandProtocol.parseResultMessage(
+            com.example.termux.TermuxCommandProtocol.formatResultMessage(denied)
+        )!!
+        assertTrue(parsedDenied.denied)
+        assertFalse(parsedDenied.isSuccess)
+
+        val termuxResultOk = com.example.termux.TermuxCommandResult(
+            command = "echo ok",
+            exitCode = 0,
+            stdout = "NexaAI connected!",
+            stderr = "",
+            errCode = -1
+        )
+        assertTrue(termuxResultOk.isSuccess)
+        assertFalse(termuxResultOk.hasPluginError)
+        assertTrue(
+            com.example.termux.TermuxCommandProtocol.formatResultMessage(termuxResultOk)
+                .contains("STATUS: OK")
+        )
+
+        val pluginErr = com.example.termux.TermuxCommandResult(
+            command = "echo ok",
+            exitCode = 0,
+            errCode = 2,
+            errMessage = "allow-external-apps disabled"
+        )
+        assertFalse(pluginErr.isSuccess)
+        assertTrue(pluginErr.hasPluginError)
+
+        val timedOutResult = com.example.termux.TermuxCommandResult(
+            command = "pkg install python",
+            exitCode = -1,
+            timedOut = true,
+            errMessage = "Timed out after 60s"
+        )
+        assertFalse(timedOutResult.isSuccess)
+        assertFalse(timedOutResult.hasPluginError)
+        assertFalse(denied.hasPluginError)
+
+        val wrapped = com.example.termux.TermuxBridge.wrapWithTermuxEnv("git --version")
+        assertTrue(wrapped.contains("export PREFIX="))
+        assertTrue(wrapped.contains("\$PREFIX/bin"))
+        assertTrue(wrapped.contains("\$PREFIX/lib"))
+        assertTrue(wrapped.endsWith("\ngit --version"))
+        assertTrue(com.example.termux.TermuxBridge.TEST_COMMAND.contains("NexaAI connected!"))
+        assertTrue(com.example.termux.TermuxBridge.TEST_COMMAND.contains("uname -m"))
+        assertFalse(com.example.termux.TermuxBridge.TEST_COMMAND.contains("git"))
+
+        val huge = "line\n".repeat(5_000)
+        val truncated = com.example.termux.TermuxCommandProtocol.truncateOutput(huge, maxChars = 1_000)
+        assertTrue(truncated.contains("[truncated "))
+        assertTrue(truncated.length < huge.length)
+    }
+
+    @Test
+    fun `device resource profiler computes power budgets, throttles under strain, and injects into termux prompt`() {
+        assertEquals(
+            "Samsung SM-S928B",
+            com.example.termux.DeviceResourceProfiler.formatDeviceName("samsung", "SM-S928B")
+        )
+        assertEquals(
+            "Google Pixel 9",
+            com.example.termux.DeviceResourceProfiler.formatDeviceName("Google", "Google Pixel 9")
+        )
+
+        val lowBudget = com.example.termux.DeviceResourceProfiler.computeBudget(
+            cpuCores = 4,
+            totalRamGb = 3.5,
+            availableRamGb = 1.6,
+            lowMemory = false,
+            freeStorageGb = 10.0,
+            batteryPercent = 70,
+            isCharging = false,
+            batteryTempC = 32f
+        )
+        assertEquals(com.example.termux.DevicePowerTier.LOW, lowBudget.tier)
+        assertEquals(1, lowBudget.maxParallelJobs)
+        assertEquals(256, lowBudget.maxHeapMb)
+        assertEquals(15, lowBudget.recommendedNice)
+
+        val highBudget = com.example.termux.DeviceResourceProfiler.computeBudget(
+            cpuCores = 8,
+            totalRamGb = 12.0,
+            availableRamGb = 6.0,
+            lowMemory = false,
+            freeStorageGb = 80.0,
+            batteryPercent = 85,
+            isCharging = true,
+            batteryTempC = 34f
+        )
+        assertEquals(com.example.termux.DevicePowerTier.HIGH, highBudget.tier)
+        assertEquals(4, highBudget.maxParallelJobs)
+        assertEquals(1024, highBudget.maxHeapMb)
+
+        val throttledBudget = com.example.termux.DeviceResourceProfiler.computeBudget(
+            cpuCores = 8,
+            totalRamGb = 12.0,
+            availableRamGb = 0.9,
+            lowMemory = true,
+            isLowRamDevice = true,
+            freeStorageGb = 1.2,
+            batteryPercent = 14,
+            isCharging = false,
+            batteryTempC = 42.5f,
+            isPowerSaveMode = true,
+            thermalStatusCode = com.example.termux.DeviceResourceProfiler.THERMAL_SEVERE
+        )
+        assertEquals(com.example.termux.DevicePowerTier.LOW, throttledBudget.tier)
+        assertEquals(1, throttledBudget.maxParallelJobs)
+        assertEquals(256, throttledBudget.maxHeapMb)
+        assertEquals(18, throttledBudget.recommendedNice)
+        assertTrue(throttledBudget.isConstrained)
+        assertEquals(7, throttledBudget.notes.size)
+
+        val enforcedShell = com.example.termux.TermuxBridge.wrapWithTermuxEnv("make", throttledBudget)
+        assertTrue(enforcedShell.contains("export MAKEFLAGS=\"-j1\""))
+        assertTrue(enforcedShell.contains("export OMP_NUM_THREADS=\"1\""))
+        assertTrue(enforcedShell.contains("--max-old-space-size=256"))
+        assertTrue(enforcedShell.contains("renice -n 18 $$"))
+        assertTrue(enforcedShell.endsWith("\nmake"))
+
+        val profile = com.example.termux.DeviceResourceProfile(
+            deviceName = "Samsung SM-A145F",
+            androidVersion = "14 (API 34)",
+            chipset = "MediaTek MT6769",
+            abi = "arm64-v8a",
+            cpuCores = 8,
+            totalRamGb = 4.0,
+            availableRamGb = 1.4,
+            lowMemory = false,
+            isLowRamDevice = true,
+            freeStorageGb = 18.5,
+            totalStorageGb = 64.0,
+            batteryPercent = 18,
+            isCharging = false,
+            batteryTempC = 38.0f,
+            isPowerSaveMode = true,
+            thermalStatusLabel = "Moderate",
+            budget = lowBudget
+        )
+        val prompt = com.example.termux.TermuxCommandProtocol.buildSystemPrompt(
+            workDir = "/data/data/com.termux/files/home",
+            deviceProfile = profile
+        )
+        assertTrue(prompt.contains("Samsung SM-A145F"))
+        assertTrue(prompt.contains("MediaTek MT6769"))
+        assertTrue(prompt.contains("arm64-v8a"))
+        assertTrue(prompt.contains("18% (on battery, 38.0°C)"))
+        assertTrue(prompt.contains("Thermal=Moderate | Battery Saver=ON"))
+        assertTrue(prompt.contains("[LOW-RAM DEVICE]"))
+        assertTrue(prompt.contains("max 1 parallel job(s)"))
+        assertTrue(prompt.contains("nice=15"))
+        assertTrue(prompt.contains("NODE_OPTIONS=--max-old-space-size=256"))
+
+        val liveLine = profile.toLiveStatusLine()
+        assertTrue(liveLine.startsWith("[LIVE_DEVICE_STATE]"))
+        assertTrue(liveLine.contains("Thermal: Moderate"))
+        assertTrue(liveLine.contains("Battery Saver: ON"))
+    }
+
+    @Test
+    fun `app update manager matches DevCop VPN flow for RezaFKH Nexa_AI`() {
+        assertEquals("RezaFKH", com.example.update.AppUpdateManager.GITHUB_OWNER)
+        assertEquals("Nexa_AI", com.example.update.AppUpdateManager.GITHUB_REPO)
+        assertEquals(
+            "https://api.github.com/repos/RezaFKH/Nexa_AI/releases/latest",
+            com.example.update.AppUpdateManager.LATEST_RELEASE_API_URL
+        )
+
+        assertEquals("1.1.3", com.example.update.AppUpdateManager.normalizeVersion("NexaAI-v1.1.3"))
+        assertEquals("1.2.3-beta.1", com.example.update.AppUpdateManager.normalizeVersion("v1.2.3-beta.1"))
+        assertEquals("2.0+build4", com.example.update.AppUpdateManager.normalizeVersion("2.0+build4"))
+
+        assertTrue(com.example.update.AppUpdateManager.compareVersions("NexaAI-v1.1.3", "1.0") > 0)
+        assertTrue(com.example.update.AppUpdateManager.compareVersions("1.10.0", "1.2.9") > 0)
+        assertEquals(0, com.example.update.AppUpdateManager.compareVersions("v1.0.0", "1.0"))
+        assertTrue(com.example.update.AppUpdateManager.compareVersions("0.9.9", "1.0") < 0)
+        // Release is newer than prerelease of same core version
+        assertTrue(com.example.update.AppUpdateManager.compareVersions("1.2.0", "1.2.0-beta.1") > 0)
+        assertTrue(com.example.update.AppUpdateManager.compareVersions("1.2.0-beta.1", "1.2.0") < 0)
+
+        assertTrue(
+            com.example.update.AppUpdateManager.isNewerRelease(
+                remoteTag = "NexaAI-v1.0",
+                remoteBody = "- **Version Code:** `12`",
+                currentVersionName = "1.0",
+                currentVersionCode = 11
+            )
+        )
+        assertFalse(
+            com.example.update.AppUpdateManager.isNewerRelease(
+                remoteTag = "NexaAI-v1.0",
+                remoteBody = "- **Version Code:** `11`",
+                currentVersionName = "1.0",
+                currentVersionCode = 11
+            )
+        )
+
+        assertTrue(
+            com.example.update.AppUpdateManager.isTrustedGitHubHttpsUrl(
+                "https://github.com/RezaFKH/Nexa_AI/releases/download/NexaAI-v1.1.3/NexaAI-v1.1.3.apk"
+            )
+        )
+        assertTrue(
+            com.example.update.AppUpdateManager.isTrustedGitHubHttpsUrl(
+                "https://objects.githubusercontent.com/github-production-release-asset-123"
+            )
+        )
+        assertFalse(
+            com.example.update.AppUpdateManager.isTrustedGitHubHttpsUrl(
+                "http://github.com/RezaFKH/Nexa_AI/releases/download/NexaAI-v1.1.3/NexaAI-v1.1.3.apk"
+            )
+        )
+        assertFalse(
+            com.example.update.AppUpdateManager.isTrustedGitHubHttpsUrl(
+                "https://evil-githubusercontent.com/file.apk"
+            )
+        )
+        assertFalse(
+            com.example.update.AppUpdateManager.isTrustedGitHubHttpsUrl(
+                "https://github.com@evil.com/file.apk"
+            )
+        )
+
+        val sampleJson = """
+            {
+              "tag_name": "NexaAI-v1.2.0",
+              "name": "NexaAI v1.2.0",
+              "body": "## Changes\n- Added smooth updater\n- **Version Code:** `42`",
+              "html_url": "https://github.com/RezaFKH/Nexa_AI/releases/tag/NexaAI-v1.2.0",
+              "draft": false,
+              "prerelease": false,
+              "assets": [
+                {
+                  "name": "NexaAI-v1.2.0.aab",
+                  "size": 15000000,
+                  "browser_download_url": "https://github.com/RezaFKH/Nexa_AI/releases/download/NexaAI-v1.2.0/NexaAI-v1.2.0.aab"
+                },
+                {
+                  "name": "NexaAI-v1.2.0-armeabi-v7a.apk",
+                  "size": 18000000,
+                  "browser_download_url": "https://github.com/RezaFKH/Nexa_AI/releases/download/NexaAI-v1.2.0/NexaAI-v1.2.0-armeabi-v7a.apk"
+                },
+                {
+                  "name": "NexaAI-v1.2.0-arm64-v8a.apk",
+                  "size": 21000000,
+                  "browser_download_url": "https://github.com/RezaFKH/Nexa_AI/releases/download/NexaAI-v1.2.0/NexaAI-v1.2.0-arm64-v8a.apk"
+                },
+                {
+                  "name": "NexaAI-v1.2.0.apk",
+                  "size": 24444070,
+                  "browser_download_url": "https://github.com/RezaFKH/Nexa_AI/releases/download/NexaAI-v1.2.0/NexaAI-v1.2.0.apk"
+                },
+                {
+                  "name": "NexaAI-v1.2.0-checksums.sha256",
+                  "size": 168,
+                  "browser_download_url": "https://github.com/RezaFKH/Nexa_AI/releases/download/NexaAI-v1.2.0/NexaAI-v1.2.0-checksums.sha256"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsedArm64 = com.example.update.AppUpdateManager.parseLatestReleaseJson(
+            rawJson = sampleJson,
+            supportedAbis = listOf("arm64-v8a", "armeabi-v7a")
+        )
+        assertNotNull(parsedArm64)
+        assertEquals("1.2.0", parsedArm64!!.displayVersion)
+        assertEquals("NexaAI-v1.2.0-arm64-v8a.apk", parsedArm64.apkName)
+        assertEquals(21000000L, parsedArm64.apkSizeBytes)
+        assertEquals(42, parsedArm64.remoteVersionCode)
+        assertTrue(parsedArm64.releaseNotes.contains("Added smooth updater"))
+
+        val parsedUniversal = com.example.update.AppUpdateManager.parseLatestReleaseJson(
+            rawJson = sampleJson,
+            supportedAbis = listOf("mips")
+        )
+        assertNotNull(parsedUniversal)
+        assertEquals("NexaAI-v1.2.0.apk", parsedUniversal!!.apkName)
+
+        // Reject prereleases and drafts
+        val prereleaseJson = sampleJson.replace("\"prerelease\": false", "\"prerelease\": true")
+        assertNull(com.example.update.AppUpdateManager.parseLatestReleaseJson(prereleaseJson))
+        assertEquals(
+            "NexaAI-v1.2.0.apk",
+            com.example.update.AppUpdateManager.sanitizeFileName("../../NexaAI-v1.2.0.apk", "1.2.0")
+        )
+        assertEquals(
+            "NexaAI-v1.2.0.apk",
+            com.example.update.AppUpdateManager.sanitizeFileName("not-an-apk.txt", "1.2.0")
+        )
+        assertEquals("21.0 MB", com.example.update.AppUpdateManager.formatBytes(22020096L))
+    }
 }
+
 

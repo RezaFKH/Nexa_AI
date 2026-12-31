@@ -187,7 +187,16 @@ fun MessageBubble(
         exit = bubbleExit,
         modifier = modifier
     ) {
-        if (isUser) {
+        val termuxResult = remember(isUser, message.content) {
+            if (isUser) com.example.termux.TermuxCommandProtocol.parseResultMessage(message.content)
+            else null
+        }
+        if (termuxResult != null) {
+            TermuxResultCard(
+                result = termuxResult,
+                modifier = Modifier.fillMaxWidth()
+            )
+        } else if (isUser) {
             val highlightBg = if (isActiveSearchMatch) {
                 MaterialTheme.colorScheme.primary
             } else {
